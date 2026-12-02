@@ -1483,9 +1483,147 @@ export function getDailyDeliveryPiecesCount(
   return total;
 }
 
+function normalizeDeliveryBreadKey(raw: string): string {
+  return (raw || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+function getDeliveryBreadCategory(raw: string): 'dulce_trad' | 'dulce_rell' | 'bolillo' | 'telera' | 'rosca' | null {
+  const n = normalizeDeliveryBreadKey(raw);
+  if (!n) return null;
+  if (
+    n === 'dulce' ||
+    n === 'pan dulce' ||
+    n === 'pan de dulce' ||
+    n === 'dulce trad' ||
+    n === 'dulce tradicional' ||
+    n === 'pan dulce trad' ||
+    n === 'pan dulce tradicional'
+  ) {
+    return 'dulce_trad';
+  }
+  if (
+    n === 'dulce rell' ||
+    n === 'dulce relleno' ||
+    n === 'pan dulce rell' ||
+    n === 'pan dulce relleno'
+  ) {
+    return 'dulce_rell';
+  }
+  if (n === 'bolillo' || n === 'bolillos') return 'bolillo';
+  if (n === 'telera' || n === 'teleras') return 'telera';
+  if (n === 'rosca' || n === 'roscas') return 'rosca';
+  return null;
+}
+
+export function isInstitutionalZeroPriceClient(c: Pick<DriverCustomer, 'id' | 'name'>): boolean {
+  const lowerName = normalizeDeliveryBreadKey(c.name || '');
+  return (
+    c.id === 'dc_osv_starmedica' ||
+    c.id === 'dc_osv_campogolf' ||
+    lowerName.includes('star medica') ||
+    lowerName.includes('campo de golf')
+  );
+}
+
+function findMatchingDefaultDriverCustomer(c: Pick<DriverCustomer, 'id' | 'name'>): DriverCustomer | undefined {
+  const byId = DEFAULT_DRIVER_CUSTOMERS.find(dc => dc.id === c.id);
+  if (byId) return byId;
+  const targetName = normalizeDeliveryBreadKey(c.name || '');
+  if (!targetName) return undefined;
+  return DEFAULT_DRIVER_CUSTOMERS.find(dc => normalizeDeliveryBreadKey(dc.name) === targetName);
+}
+
+/**
+ * Resuelve el precio unitario real de un pan guardado en la hoja diaria de reparto.
+ * Evita que "Dulce" / "Pan de dulce" aparezca en $0.00 cuando el nombre varía o se perdió el precio
+ * en el perfil del cliente, respetando precios de tickets emitidos y clientes institucionales ($0).
+ */
+export function resolveDeliveryBreadUnitPrice(
+  client: Pick<DriverCustomer, 'id' | 'name' | 'driverId' | 'customerType' | 'items'>,
+  breadName: string,
+  clientItems?: DeliveryClientBreadItem[],
+  ticketItems?: Array<{ name: string; price?: number; unitPrice?: number }>
+): number {
+  const targetNorm = normalizeDeliveryBreadKey(breadName);
+  const targetCat = getDeliveryBreadCategory(breadName);
+  const list = Array.isArray(clientItems) ? clientItems : (Array.isArray(client.items) ? client.items : []);
+
+  const matchInList = (
+    itemsList: Array<{ breadName?: string; name?: string; unitPrice?: number; price?: number }>
+  ): number | null => {
+    // 1. Coincidencia exacta normalizada con precio > 0
+    for (const it of itemsList) {
+      const itName = it.breadName ?? it.name ?? '';
+      const price = Number(it.unitPrice ?? it.price ?? 0);
+      if (price > 0 && normalizeDeliveryBreadKey(itName) === targetNorm) {
+        return price;
+      }
+    }
+    // 2. Coincidencia por categoría equivalente (ej. "Dulce" <-> "Pan de dulce" <-> "Dulce trad")
+    if (targetCat) {
+      for (const it of itemsList) {
+        const itName = it.breadName ?? it.name ?? '';
+        const price = Number(it.unitPrice ?? it.price ?? 0);
+        if (price > 0 && getDeliveryBreadCategory(itName) === targetCat) {
+          return price;
+        }
+      }
+    }
+    return null;
+  };
+
+  // Prioridad 1: Precio configurado en el cliente actual (> 0)
+  const fromClient = matchInList(list);
+  if (fromClient !== null) return fromClient;
+
+  // Prioridad 2: Precio exacto registrado en el ticket de reparto emitido ese día
+  if (Array.isArray(ticketItems) && ticketItems.length > 0) {
+    const fromTicket = matchInList(ticketItems);
+    if (fromTicket !== null) return fromTicket;
+  }
+
+  // Prioridad 3: Tarifa oficial en DEFAULT_DRIVER_CUSTOMERS para ese cliente
+  const defaultCust = findMatchingDefaultDriverCustomer(client);
+  if (defaultCust?.items) {
+    const fromDefault = matchInList(defaultCust.items);
+    if (fromDefault !== null) return fromDefault;
+  }
+
+  // Prioridad 4: Respaldo estándar de reparto (nunca sobreescribe clientes institucionales $0)
+  if (!isInstitutionalZeroPriceClient(client) && targetCat) {
+    if (targetCat === 'dulce_trad') return 8.50;
+    if (targetCat === 'dulce_rell') return 13.00;
+    if (targetCat === 'bolillo') return 4.00;
+    if (targetCat === 'rosca') return 45.00;
+  }
+
+  return 0;
+}
+
 export function getNormalizedDriverCustomerItems(c: DriverCustomer): DeliveryClientBreadItem[] {
+  const institutionalZero = isInstitutionalZeroPriceClient(c);
+  const defaultCust = findMatchingDefaultDriverCustomer(c);
+
   const base: DeliveryClientBreadItem[] = Array.isArray(c.items) && c.items.length > 0
-    ? c.items.map(it => ({ ...it }))
+    ? c.items.map(it => {
+        const price = Number(it.unitPrice || 0);
+        if (price <= 0 && !institutionalZero) {
+          const recovered = resolveDeliveryBreadUnitPrice(
+            c,
+            it.breadName,
+            defaultCust?.items || []
+          );
+          if (recovered > 0) {
+            return { ...it, unitPrice: recovered };
+          }
+        }
+        return { ...it };
+      })
     : [
         { breadName: 'Bolillo', unitPrice: 4.00 },
         { breadName: 'Dulce', unitPrice: 8.50 }

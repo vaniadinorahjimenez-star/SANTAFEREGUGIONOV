@@ -1929,12 +1929,13 @@ export const SalesHistory: React.FC<SalesHistoryProps> = ({
         </div>
       )}
 
-      {/* VISTA EJECUTIVA PRINCIPAL EN UNA SOLA PANTALLA (CALENDARIO + MONTOS + LUN-DOM + TOP NO PAN) */}
+      {/* VISTA EJECUTIVA PRINCIPAL EN UNA SOLA PANTALLA (CALENDARIO + MONTOS + LUN-DOM + TOP NO PAN + FALTANTES/SOBRANTES) */}
       <ExecutiveHistoryDashboard
         tickets={tickets}
         orders={orders}
         vipOrders={vipOrders}
         driverCustomers={driverCustomers}
+        shiftCuts={savedShiftCuts}
         selectedDate={selectedDate}
         periodMode={executivePeriodMode}
         branchScope={branchFilter}
@@ -1973,6 +1974,7 @@ export const SalesHistory: React.FC<SalesHistoryProps> = ({
           setHistoryViewMode('dia');
           playBeep(650, 'sine', 0.03);
         }}
+        onPreviewShiftCut={(cut) => setShiftCutToPreview(cut)}
         onSyncCloud={handleManualSyncCloud}
         isSyncingCloud={isSyncingCloud}
         onPrintFullDay={() => handlePrintCut('dia_completo')}

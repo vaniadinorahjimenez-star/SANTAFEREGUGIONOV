@@ -22,15 +22,18 @@ import {
   SaleTicket,
   BakeryOrder,
   VipOrder,
-  DriverCustomer
+  DriverCustomer,
+  ShiftCutRecord
 } from '../../types';
 import {
   formatLocalDate,
   getTodayString,
   getDailyDeliverySheet,
   getNormalizedDriverCustomerItems,
+  resolveDeliveryBreadUnitPrice,
   shiftLocalDate
 } from '../../utils/storage';
+import { CashVarianceQuickPanel } from './CashVarianceQuickPanel';
 import {
   extractTicketDate,
   extractOrderDate,
@@ -62,12 +65,14 @@ interface ExecutiveHistoryDashboardProps {
   orders: BakeryOrder[];
   vipOrders: VipOrder[];
   driverCustomers: DriverCustomer[];
+  shiftCuts?: ShiftCutRecord[];
   selectedDate: string;
   periodMode: ExecutivePeriodMode;
   branchScope: ExecutiveBranchScope;
   onChangePeriodMode: (mode: ExecutivePeriodMode) => void;
   onChangeBranchScope: (scope: ExecutiveBranchScope) => void;
   onSelectDate: (dateStr: string) => void;
+  onPreviewShiftCut?: (cut: ShiftCutRecord) => void;
   onSyncCloud: () => void;
   isSyncingCloud: boolean;
   onPrintFullDay: () => void;
@@ -157,12 +162,14 @@ export const ExecutiveHistoryDashboard: React.FC<ExecutiveHistoryDashboardProps>
   orders,
   vipOrders,
   driverCustomers,
+  shiftCuts = [],
   selectedDate,
   periodMode,
   branchScope,
   onChangePeriodMode,
   onChangeBranchScope,
   onSelectDate,
+  onPreviewShiftCut,
   onSyncCloud,
   isSyncingCloud,
   onPrintFullDay,
@@ -282,6 +289,20 @@ export const ExecutiveHistoryDashboard: React.FC<ExecutiveHistoryDashboardProps>
     () => mergedDriverCustomers.filter((c) => c.driverId === 'simon' || c.driverId === 'osvaldo'),
     [mergedDriverCustomers]
   );
+
+  // Combinar cortes de caja (local + nube del mes visible) sin duplicados para vista rápida de faltantes/sobrantes
+  const mergedShiftCuts = useMemo(() => {
+    const map = new Map<string, ShiftCutRecord>();
+    if (cloudMonthData?.shiftCuts) {
+      for (const c of cloudMonthData.shiftCuts) {
+        if (c && (c.id || c.folio)) map.set(String(c.id || c.folio), c);
+      }
+    }
+    for (const c of shiftCuts) {
+      if (c && (c.id || c.folio)) map.set(String(c.id || c.folio), c);
+    }
+    return Array.from(map.values());
+  }, [cloudMonthData, shiftCuts]);
 
   // Mapa rápido de hojas diarias de reparto desde Supabase (clave: `${date}_${shift}`)
   const cloudDeliverySheetMap = useMemo(() => {
@@ -458,11 +479,24 @@ export const ExecutiveHistoryDashboard: React.FC<ExecutiveHistoryDashboardProps>
           let cTotal = 0;
           let cPieces = 0;
           const items = getNormalizedDriverCustomerItems(client);
+          const seenBreads = new Set<string>();
           for (const it of items) {
+            seenBreads.add(it.breadName);
             const q = Number(clientQty[it.breadName]) || 0;
             if (q > 0) {
+              const unitPrice = Number(it.unitPrice || 0) > 0
+                ? Number(it.unitPrice)
+                : resolveDeliveryBreadUnitPrice(client, it.breadName, items);
               cPieces += q;
-              cTotal += q * it.unitPrice;
+              cTotal += q * unitPrice;
+            }
+          }
+          for (const [bName, qtyVal] of Object.entries(clientQty)) {
+            const q = Number(qtyVal) || 0;
+            if (q > 0 && !seenBreads.has(bName)) {
+              const unitPrice = resolveDeliveryBreadUnitPrice(client, bName, items);
+              cPieces += q;
+              cTotal += q * unitPrice;
             }
           }
           if (cTotal > 0) {
@@ -1473,6 +1507,17 @@ export const ExecutiveHistoryDashboard: React.FC<ExecutiveHistoryDashboardProps>
           </div>
         </section>
       </div>
+
+      {/* FILA 3: VISTA RÁPIDA DE FALTANTES Y SOBRANTES EN CAJA (DIARIO + NOMBRE DEL CAJERO) */}
+      <CashVarianceQuickPanel
+        shiftCuts={mergedShiftCuts}
+        branchScope={branchScope}
+        viewYear={viewYear}
+        viewMonthIdx={viewMonthIdx}
+        selectedDate={selectedDate}
+        onSelectDate={handleCalendarDayClick}
+        onPreviewShiftCut={onPreviewShiftCut}
+      />
 
       {/* BARRA INFERIOR DE CONSULTAS OPCIONALES (TICKETS HASTA ABAJO, COLAPSADOS POR DEFECTO) */}
       <div className="bg-white rounded-2xl border border-slate-200 p-2 flex flex-wrap items-center justify-between gap-2">

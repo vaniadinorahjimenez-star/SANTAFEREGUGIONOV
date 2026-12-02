@@ -1090,11 +1090,12 @@ export interface HistoryMonthDataset {
   vipOrders: VipOrder[];
   driverCustomers: DriverCustomer[];
   dailyDeliveries: SociosDailyDeliveryRow[];
+  shiftCuts: ShiftCutRecord[];
   fetchedAt: string;
 }
 
 /**
- * Descarga todos los tickets, entregas diarias, pedidos y pedidos VIP de un mes completo
+ * Descarga todos los tickets, entregas diarias, pedidos, pedidos VIP y cortes de caja de un mes completo
  * directamente desde Supabase para poblar el calendario mensual y analíticas de Historial y Caja.
  */
 export async function fetchHistoryMonthDataset(
@@ -1128,7 +1129,17 @@ export async function fetchHistoryMonthDataset(
   };
 
   try {
-    const [tickets, dailyDelRes, ordersRes, vipOrdersRes, driverCustRes] = await Promise.all([
+    const shiftCutStart = (() => {
+      const p = startDate.split('-');
+      if (p.length === 3) {
+        const d = new Date(parseInt(p[0], 10), parseInt(p[1], 10) - 1, parseInt(p[2], 10), 12, 0, 0);
+        d.setDate(d.getDate() - 14);
+        return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+      }
+      return startDate;
+    })();
+
+    const [tickets, dailyDelRes, ordersRes, vipOrdersRes, driverCustRes, shiftCutsRes] = await Promise.all([
       fetchMonthTickets(),
       client
         .from('bakery_daily_deliveries')
@@ -1152,6 +1163,13 @@ export async function fetchHistoryMonthDataset(
         .select('payload')
         .order('updated_at', { ascending: false })
         .limit(500),
+      client
+        .from('bakery_shift_cuts')
+        .select('payload')
+        .gte('date', shiftCutStart)
+        .lte('date', endDate)
+        .order('date', { ascending: false })
+        .limit(500),
     ]);
 
     const orders: BakeryOrder[] = Array.isArray(ordersRes?.data)
@@ -1164,6 +1182,10 @@ export async function fetchHistoryMonthDataset(
 
     const driverCustomers: DriverCustomer[] = Array.isArray(driverCustRes?.data)
       ? (driverCustRes.data as any[]).map((r) => r?.payload).filter(Boolean)
+      : [];
+
+    const shiftCuts: ShiftCutRecord[] = Array.isArray(shiftCutsRes?.data)
+      ? (shiftCutsRes.data as any[]).map((r) => r?.payload).filter(Boolean)
       : [];
 
     const dailyDeliveries: SociosDailyDeliveryRow[] = Array.isArray(dailyDelRes?.data)
@@ -1191,6 +1213,7 @@ export async function fetchHistoryMonthDataset(
       vipOrders,
       driverCustomers,
       dailyDeliveries,
+      shiftCuts,
       fetchedAt: new Date().toISOString(),
     };
   } catch {

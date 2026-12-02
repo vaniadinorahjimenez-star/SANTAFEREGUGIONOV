@@ -47,6 +47,7 @@ import {
   loadDeliveryRunMeta,
   saveDeliveryRunMeta,
   getNormalizedDriverCustomerItems,
+  resolveDeliveryBreadUnitPrice,
   parseTimeToMinutes,
   DAILY_DELIVERY_PREFIX 
 } from '../../utils/storage';
@@ -196,16 +197,37 @@ export const DailyDeliverySheet: React.FC<DailyDeliverySheetProps> = ({
     let totalAmount = 0;
     const itemsSummary: Array<{ name: string; quantity: number; unitPrice: number; total: number }> = [];
 
+    const seenBreadNames = new Set<string>();
     items.forEach(it => {
-      const q = clientQty[it.breadName] || 0;
+      seenBreadNames.add(it.breadName);
+      const q = Number(clientQty[it.breadName] || 0);
       if (q > 0) {
-        const itemTotal = q * it.unitPrice;
+        const unitPrice = Number(it.unitPrice || 0) > 0
+          ? Number(it.unitPrice)
+          : resolveDeliveryBreadUnitPrice(c, it.breadName, items);
+        const itemTotal = q * unitPrice;
         totalPieces += q;
         totalAmount += itemTotal;
         itemsSummary.push({
           name: it.breadName,
           quantity: q,
-          unitPrice: it.unitPrice,
+          unitPrice,
+          total: itemTotal
+        });
+      }
+    });
+
+    Object.entries(clientQty).forEach(([bName, qtyVal]) => {
+      const q = Number(qtyVal || 0);
+      if (q > 0 && !seenBreadNames.has(bName)) {
+        const unitPrice = resolveDeliveryBreadUnitPrice(c, bName, items);
+        const itemTotal = q * unitPrice;
+        totalPieces += q;
+        totalAmount += itemTotal;
+        itemsSummary.push({
+          name: bName,
+          quantity: q,
+          unitPrice,
           total: itemTotal
         });
       }

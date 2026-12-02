@@ -29,7 +29,8 @@ import {
   loadTickets,
   setDriverDaySettlementLocal,
   shiftLocalDate,
-  getNormalizedDriverCustomerItems
+  getNormalizedDriverCustomerItems,
+  resolveDeliveryBreadUnitPrice
 } from '../../utils/storage';
 import { getMondayOfWeek, MONTH_NAMES_ES, SHORT_DAY_NAMES_ES } from '../../utils/salesAnalyticsUtils';
 import {
@@ -102,6 +103,8 @@ interface TicketModalState {
   shiftLabel: string;
   totalAmount: number;
   totalPieces: number;
+  dayTotalAmount?: number;
+  dayTotalPieces?: number;
   clientSummaries: ShiftClientSummary[];
   breadBreakdown: Record<string, number>;
 }
@@ -302,6 +305,11 @@ export const DriverTotalsSummaryPanel: React.FC<DriverTotalsSummaryPanelProps> =
     (dateStr: string, driverId: 'osvaldo' | 'simon', shiftCfg: typeof SHIFT_CONFIGS[number]): ShiftSummaryResult => {
       const sheet = getDailyDeliverySheet(dateStr, shiftCfg.shift);
       const metaMap = loadDeliveryRunMeta(dateStr, shiftCfg.shift);
+      const allTickets = loadTickets();
+      const ticketPrefix = `rep_${dateStr}_${shiftCfg.shift}_`;
+      const shiftDeliveryTickets = allTickets.filter(
+        t => t && t.id && t.id.startsWith(ticketPrefix) && t.driverId === driverId
+      );
 
       let totalAmount = 0;
       let totalPieces = 0;
@@ -335,6 +343,14 @@ export const DriverTotalsSummaryPanel: React.FC<DriverTotalsSummaryPanelProps> =
 
         sortedKeys.forEach((key, index) => {
           const clientQty = sheet[key] || {};
+          const matchingTicket = shiftDeliveryTickets.find(
+            t =>
+              t.id === `${ticketPrefix}${key}` ||
+              t.id === `${ticketPrefix}${client.id}` ||
+              (t.customerName && t.customerName.trim().toLowerCase() === client.name.trim().toLowerCase())
+          );
+          const ticketItemsRef = Array.isArray(matchingTicket?.items) ? matchingTicket.items : undefined;
+
           let runPieces = 0;
           let runAmount = 0;
           const itemsSummary: Array<{ name: string; quantity: number; unitPrice: number; total: number }> = [];
@@ -344,13 +360,18 @@ export const DriverTotalsSummaryPanel: React.FC<DriverTotalsSummaryPanelProps> =
             seenBreadNames.add(it.breadName);
             const q = Number(clientQty[it.breadName] || 0);
             if (q > 0) {
-              const itemTotal = q * Number(it.unitPrice || 0);
+              const rawPrice = Number(it.unitPrice || 0);
+              const unitPrice =
+                rawPrice > 0
+                  ? rawPrice
+                  : resolveDeliveryBreadUnitPrice(client, it.breadName, items, ticketItemsRef);
+              const itemTotal = q * unitPrice;
               runPieces += q;
               runAmount += itemTotal;
               itemsSummary.push({
                 name: it.breadName,
                 quantity: q,
-                unitPrice: Number(it.unitPrice || 0),
+                unitPrice,
                 total: itemTotal
               });
               const bKey = (it.breadName || 'Pan').trim();
@@ -358,16 +379,19 @@ export const DriverTotalsSummaryPanel: React.FC<DriverTotalsSummaryPanelProps> =
             }
           });
 
-          // Capturar cualquier otro pan guardado en la hoja aunque no esté en la lista actual del cliente
+          // Capturar cualquier otro pan guardado en la hoja (ej. "Dulce" o nombre anterior) resolviendo su precio real
           Object.entries(clientQty).forEach(([bName, qtyVal]) => {
             const q = Number(qtyVal || 0);
             if (q > 0 && !seenBreadNames.has(bName)) {
+              const unitPrice = resolveDeliveryBreadUnitPrice(client, bName, items, ticketItemsRef);
+              const itemTotal = q * unitPrice;
               runPieces += q;
+              runAmount += itemTotal;
               itemsSummary.push({
                 name: bName,
                 quantity: q,
-                unitPrice: 0,
-                total: 0
+                unitPrice,
+                total: itemTotal
               });
               const bKey = (bName || 'Pan').trim();
               breadBreakdown[bKey] = (breadBreakdown[bKey] || 0) + q;
@@ -421,10 +445,8 @@ export const DriverTotalsSummaryPanel: React.FC<DriverTotalsSummaryPanelProps> =
       const recordedKeys = new Set(
         [...firstSummaries, ...repeatedSummaries].map(s => `${s.clientName}|${s.clientTotal.toFixed(2)}`)
       );
-      const allTickets = loadTickets();
-      const ticketPrefix = `rep_${dateStr}_${shiftCfg.shift}_`;
-      allTickets.forEach(t => {
-        if (t && t.id && t.id.startsWith(ticketPrefix) && t.driverId === driverId) {
+      shiftDeliveryTickets.forEach(t => {
+        if (t && t.id) {
           const baseName = (t.customerName || 'Cliente Reparto').trim();
           const sig = `${baseName}|${Number(t.total || 0).toFixed(2)}`;
           const alreadyAdded =
@@ -551,6 +573,8 @@ export const DriverTotalsSummaryPanel: React.FC<DriverTotalsSummaryPanelProps> =
     let madrugadaAmount = 0;
     let mananaAmount = 0;
     let tardeAmount = 0;
+    let settledAmount = 0;
+    let pendingAmount = 0;
 
     daysList.forEach(d => {
       totalAmount += d.dayTotalAmount;
@@ -558,6 +582,13 @@ export const DriverTotalsSummaryPanel: React.FC<DriverTotalsSummaryPanelProps> =
       madrugadaAmount += d.shifts[0].totalAmount;
       mananaAmount += d.shifts[1].totalAmount;
       tardeAmount += d.shifts[2].totalAmount;
+
+      d.shifts.forEach(sh => {
+        if (sh.totalAmount <= 0) return;
+        const settled = Boolean(settlementMap[`${d.dateStr}_${selectedDriver}_${sh.shift}`]);
+        if (settled) settledAmount += sh.totalAmount;
+        else pendingAmount += sh.totalAmount;
+      });
     });
 
     return {
@@ -565,9 +596,11 @@ export const DriverTotalsSummaryPanel: React.FC<DriverTotalsSummaryPanelProps> =
       totalPieces,
       madrugadaAmount,
       mananaAmount,
-      tardeAmount
+      tardeAmount,
+      settledAmount,
+      pendingAmount
     };
-  }, [daysList]);
+  }, [daysList, settlementMap, selectedDriver]);
 
   // Etiqueta amigable del rango/período actual
   const periodLabel = useMemo(() => {
@@ -611,6 +644,8 @@ export const DriverTotalsSummaryPanel: React.FC<DriverTotalsSummaryPanelProps> =
       shiftLabel: shiftRes.shiftShortTitle,
       totalAmount: shiftRes.totalAmount,
       totalPieces: shiftRes.totalPieces,
+      dayTotalAmount: day.dayTotalAmount,
+      dayTotalPieces: day.dayTotalPieces,
       clientSummaries: shiftRes.clientSummaries,
       breadBreakdown: shiftRes.breadBreakdown
     });
@@ -716,6 +751,37 @@ export const DriverTotalsSummaryPanel: React.FC<DriverTotalsSummaryPanelProps> =
     setSettlementMap(prev => ({ ...prev, [key]: nextSettled }));
     const record = setDriverDaySettlementLocal(dateStr, selectedDriver, shift, nextSettled);
     saveDriverSettlementToCloud(record).catch(() => {});
+  };
+
+  // Liquidar o revertir todo el día completo (los 3 turnos en 1 clic)
+  const handleToggleFullDaySettled = (day: DaySummaryItem) => {
+    const activeShifts = day.shifts.filter(s => s.totalAmount > 0 || s.totalPieces > 0);
+    const targetShifts: DeliveryShift[] =
+      activeShifts.length > 0
+        ? activeShifts.map(s => s.shift)
+        : ['madrugada', 'manana', 'tarde'];
+    const allSettled = targetShifts.every(sh => Boolean(settlementMap[`${day.dateStr}_${selectedDriver}_${sh}`]));
+    const nextSettled = !allSettled;
+
+    if (nextSettled) {
+      playCashSound();
+    } else {
+      playBeep(520, 'sine', 0.03);
+    }
+
+    const shiftsToUpdate: DeliveryShift[] = ['madrugada', 'manana', 'tarde'];
+    setSettlementMap(prev => {
+      const next = { ...prev };
+      shiftsToUpdate.forEach(sh => {
+        next[`${day.dateStr}_${selectedDriver}_${sh}`] = nextSettled;
+      });
+      return next;
+    });
+
+    shiftsToUpdate.forEach(sh => {
+      const record = setDriverDaySettlementLocal(day.dateStr, selectedDriver, sh, nextSettled);
+      saveDriverSettlementToCloud(record).catch(() => {});
+    });
   };
 
   const isOsvaldo = selectedDriver === 'osvaldo';
@@ -981,13 +1047,25 @@ export const DriverTotalsSummaryPanel: React.FC<DriverTotalsSummaryPanelProps> =
           >
             {isOsvaldo ? '🛵 CUENTA OSVALDO' : '🚴 CUENTA SIMÓN'} • {periodLabel}
           </span>
-          <div className="flex items-baseline gap-2.5 mt-0.5">
+          <div className="flex items-baseline gap-2.5 mt-0.5 flex-wrap">
             <span className="text-2xl sm:text-3xl font-black font-mono tabular-nums text-slate-900">
               ${periodTotals.totalAmount.toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
             </span>
             <span className="text-xs font-black text-slate-600 tabular-nums">
               ({periodTotals.totalPieces.toLocaleString('es-MX')} pzs)
             </span>
+            {periodTotals.totalAmount > 0 && (
+              <span className="text-[11px] font-bold text-slate-600 tabular-nums">
+                · Liquidado{' '}
+                <strong className="text-emerald-700">
+                  ${periodTotals.settledAmount.toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                </strong>
+                {' · '}Pend.{' '}
+                <strong className={periodTotals.pendingAmount > 0 ? 'text-rose-700' : 'text-slate-600'}>
+                  ${periodTotals.pendingAmount.toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                </strong>
+              </span>
+            )}
           </div>
         </div>
 
@@ -1024,6 +1102,15 @@ export const DriverTotalsSummaryPanel: React.FC<DriverTotalsSummaryPanelProps> =
           visibleDays.map(day => {
             const isToday = day.dateStr === todayStr;
             const hasDayActivity = day.dayTotalAmount > 0 || day.dayTotalPieces > 0;
+            const activeShiftsForDay = day.shifts.filter(s => s.totalAmount > 0 || s.totalPieces > 0);
+            const isDayFullySettled =
+              activeShiftsForDay.length > 0 &&
+              activeShiftsForDay.every(s => Boolean(settlementMap[`${day.dateStr}_${selectedDriver}_${s.shift}`]));
+            const dayPendingAmount = day.shifts.reduce((acc, s) => {
+              if (s.totalAmount <= 0) return acc;
+              const isSettled = Boolean(settlementMap[`${day.dateStr}_${selectedDriver}_${s.shift}`]);
+              return isSettled ? acc : acc + s.totalAmount;
+            }, 0);
 
             return (
               <div
@@ -1036,10 +1123,10 @@ export const DriverTotalsSummaryPanel: React.FC<DriverTotalsSummaryPanelProps> =
                     : 'border-slate-200'
                 }`}
               >
-                {/* Cabecera compacta del Día */}
-                <div className="px-3.5 py-2 bg-slate-100/80 border-b border-slate-200 flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <span className="font-black text-xs sm:text-sm text-slate-900 uppercase">
+                {/* Cabecera compacta del Día con monto sumado pequeño y liquidación de todo el día */}
+                <div className="px-3.5 py-2 bg-slate-100/80 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="font-black text-xs sm:text-sm text-slate-900 uppercase whitespace-nowrap">
                       {day.weekdayShort} {day.dateLabelUpper}
                     </span>
                     {isToday && (
@@ -1047,22 +1134,56 @@ export const DriverTotalsSummaryPanel: React.FC<DriverTotalsSummaryPanelProps> =
                         Hoy
                       </span>
                     )}
+                    {hasDayActivity && (
+                      <span className="text-[11px] font-bold text-slate-600 font-mono tabular-nums truncate">
+                        · Sumado:{' '}
+                        <strong className="text-slate-900">
+                          ${day.dayTotalAmount.toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                        </strong>
+                        <span className="text-slate-500"> ({day.dayTotalPieces} pzs)</span>
+                        {!isDayFullySettled && dayPendingAmount < day.dayTotalAmount && dayPendingAmount > 0 && (
+                          <span className="text-rose-700 font-bold">
+                            {' '}· Restan ${dayPendingAmount.toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                          </span>
+                        )}
+                      </span>
+                    )}
                   </div>
 
-                  <div className="flex items-center gap-2">
-                    <span className="text-xs sm:text-sm font-black font-mono tabular-nums text-slate-900">
-                      Total Día: ${day.dayTotalAmount.toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                    </span>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {!hasDayActivity && (
+                      <span className="text-xs font-mono tabular-nums text-slate-400 font-bold">
+                        $0.00
+                      </span>
+                    )}
                     {hasDayActivity && (
-                      <button
-                        type="button"
-                        onClick={() => handleOpenFullDayTicket(day)}
-                        className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-950 text-white text-[10px] font-black flex items-center gap-1 cursor-pointer transition-all active:scale-95"
-                        title="Ver ticket completo del día (3 turnos)"
-                      >
-                        <Receipt className="w-3 h-3" />
-                        <span>Ticket Día</span>
-                      </button>
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => handleOpenFullDayTicket(day)}
+                          className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-950 text-white text-[10px] font-black flex items-center gap-1 cursor-pointer transition-all active:scale-95 whitespace-nowrap"
+                          title="Ver ticket consolidado del día completo (3 turnos)"
+                        >
+                          <Receipt className="w-3 h-3" />
+                          <span>Ticket Día</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleToggleFullDaySettled(day)}
+                          className={`px-2 py-1 rounded-lg text-[10px] font-black transition-all cursor-pointer active:scale-95 border whitespace-nowrap ${
+                            isDayFullySettled
+                              ? 'bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-700'
+                              : 'bg-white hover:bg-emerald-50 text-emerald-800 border-emerald-300'
+                          }`}
+                          title={
+                            isDayFullySettled
+                              ? 'Revertir liquidación de todo el día'
+                              : 'Marcar los 3 turnos del día como liquidados'
+                          }
+                        >
+                          {isDayFullySettled ? '✓ Día liquidado' : 'Liquidar día'}
+                        </button>
+                      </>
                     )}
                   </div>
                 </div>
@@ -1340,6 +1461,16 @@ export const DriverTotalsSummaryPanel: React.FC<DriverTotalsSummaryPanelProps> =
                     <span>TOTAL A ENTREGAR:</span>
                     <span>${ticketModal.totalAmount.toFixed(2)}</span>
                   </div>
+                  {ticketModal.dayTotalAmount !== undefined &&
+                    !ticketModal.shiftLabel.includes('DÍA COMPLETO') &&
+                    ticketModal.dayTotalAmount > ticketModal.totalAmount && (
+                      <div className="flex justify-between text-[11px] font-bold text-slate-600 pt-1">
+                        <span>Total sumado del día (3 turnos · {ticketModal.dayTotalPieces} pzs):</span>
+                        <span className="font-black text-slate-900 font-mono">
+                          ${ticketModal.dayTotalAmount.toFixed(2)}
+                        </span>
+                      </div>
+                    )}
                 </div>
               </div>
             </div>
