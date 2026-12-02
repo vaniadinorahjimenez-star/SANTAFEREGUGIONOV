@@ -117,6 +117,8 @@ export const DailyDeliverySheet: React.FC<DailyDeliverySheetProps> = ({
   }, [deliveryShift]);
   // Cantidades del día: { [runKey]: { [breadName]: quantity } }
   const [dailyQuantities, setDailyQuantities] = useState<Record<string, Record<string, number>>>({});
+  // Dispara recálculo de la suma de los 3 turnos cuando se sincronizan otros turnos en background
+  const [otherShiftsTick, setOtherShiftsTick] = useState<number>(0);
   // Metadatos de vueltas/entregas del día { [runKey]: DeliveryRunMetadata }
   const [deliveryRunMeta, setDeliveryRunMeta] = useState<Record<string, DeliveryRunMetadata>>(() => {
     return loadDeliveryRunMeta(selectedDate, deliveryShift);
@@ -698,7 +700,26 @@ export const DailyDeliverySheet: React.FC<DailyDeliverySheetProps> = ({
     setDailyQuantities(local);
 
     // Sincronizar directo desde Supabase hojas de reparto, clientes de reparto y liquidaciones
-    syncDailyDeliveriesFromCloud([selectedDate]).catch(() => {});
+    syncDailyDeliveriesFromCloud([selectedDate])
+      .then(() => setOtherShiftsTick(t => t + 1))
+      .catch(() => {});
+
+    // También consultar en segundo plano los otros 2 turnos desde Firestore para tener la suma exacta de los 3 turnos
+    const otherShifts: DeliveryShift[] = (['madrugada', 'manana', 'tarde'] as DeliveryShift[]).filter(
+      sh => sh !== deliveryShift
+    );
+    otherShifts.forEach(sh => {
+      fetchDailyDeliveryFromFirestore(selectedDate, sh)
+        .then(remoteOther => {
+          if (remoteOther && Object.keys(remoteOther).length > 0) {
+            const localOther = getDailyDeliverySheet(selectedDate, sh);
+            const mergedOther = mergeDailyDeliverySheets(localOther, remoteOther, selectedDate, sh);
+            saveDailyDeliverySheet(selectedDate, mergedOther, sh);
+            setOtherShiftsTick(t => t + 1);
+          }
+        })
+        .catch(() => {});
+    });
 
     fetchDailyDeliveryFromFirestore(selectedDate, deliveryShift).then(cloudQuantities => {
       if (cloudQuantities && !syncTimeoutRef.current && dirtyKeysRef.current.size === 0) {
@@ -721,6 +742,7 @@ export const DailyDeliverySheet: React.FC<DailyDeliverySheetProps> = ({
     );
 
     const handleDailyDeliveryUpdated = () => {
+      setOtherShiftsTick(t => t + 1);
       if (syncTimeoutRef.current || dirtyKeysRef.current.size > 0) return;
       const fresh = getDailyDeliverySheet(selectedDate, deliveryShift);
       setDailyQuantities(prev => mergeDailyDeliverySheets(prev, fresh, selectedDate, deliveryShift));
@@ -1072,21 +1094,90 @@ export const DailyDeliverySheet: React.FC<DailyDeliverySheetProps> = ({
   const grandTotalPieces = osvaldoTotals.pieces + simonTotals.pieces;
   const totalClientsServed = osvaldoTotals.clientSummaries.length + simonTotals.clientSummaries.length;
 
+  // Suma combinada de los 3 turnos del día (Madrugada + Mañana + Tarde) para ver el total sin calculadora
+  const allShiftsDayTotals = useMemo(() => {
+    const shifts: DeliveryShift[] = ['madrugada', 'manana', 'tarde'];
+    const byShift: Record<
+      DeliveryShift,
+      {
+        amount: number;
+        pieces: number;
+        osvaldoAmount: number;
+        osvaldoPieces: number;
+        simonAmount: number;
+        simonPieces: number;
+      }
+    > = {
+      madrugada: { amount: 0, pieces: 0, osvaldoAmount: 0, osvaldoPieces: 0, simonAmount: 0, simonPieces: 0 },
+      manana: { amount: 0, pieces: 0, osvaldoAmount: 0, osvaldoPieces: 0, simonAmount: 0, simonPieces: 0 },
+      tarde: { amount: 0, pieces: 0, osvaldoAmount: 0, osvaldoPieces: 0, simonAmount: 0, simonPieces: 0 },
+    };
+
+    for (const sh of shifts) {
+      if (sh === deliveryShift) {
+        byShift[sh] = {
+          amount: osvaldoTotals.amount + simonTotals.amount,
+          pieces: osvaldoTotals.pieces + simonTotals.pieces,
+          osvaldoAmount: osvaldoTotals.amount,
+          osvaldoPieces: osvaldoTotals.pieces,
+          simonAmount: simonTotals.amount,
+          simonPieces: simonTotals.pieces,
+        };
+        continue;
+      }
+
+      const sheet = getDailyDeliverySheet(selectedDate, sh);
+      const sheetKeys = Object.keys(sheet);
+      for (const client of deliveryClients) {
+        const prefix = `${client.id}__run_`;
+        const runKeys = new Set<string>();
+        if (sheet[client.id]) runKeys.add(client.id);
+        for (const k of sheetKeys) {
+          if (k === client.id || k.startsWith(prefix)) {
+            runKeys.add(k);
+          }
+        }
+        for (const rk of runKeys) {
+          const totals = getClientTotals(client, sheet[rk] || {});
+          if (totals.totalPieces > 0 || totals.totalAmount > 0) {
+            byShift[sh].amount += totals.totalAmount;
+            byShift[sh].pieces += totals.totalPieces;
+            if (client.driverId === 'osvaldo') {
+              byShift[sh].osvaldoAmount += totals.totalAmount;
+              byShift[sh].osvaldoPieces += totals.totalPieces;
+            } else if (client.driverId === 'simon') {
+              byShift[sh].simonAmount += totals.totalAmount;
+              byShift[sh].simonPieces += totals.totalPieces;
+            }
+          }
+        }
+      }
+    }
+
+    return {
+      byShift,
+      totalAmount: byShift.madrugada.amount + byShift.manana.amount + byShift.tarde.amount,
+      totalPieces: byShift.madrugada.pieces + byShift.manana.pieces + byShift.tarde.pieces,
+      osvaldoDayAmount: byShift.madrugada.osvaldoAmount + byShift.manana.osvaldoAmount + byShift.tarde.osvaldoAmount,
+      osvaldoDayPieces: byShift.madrugada.osvaldoPieces + byShift.manana.osvaldoPieces + byShift.tarde.osvaldoPieces,
+      simonDayAmount: byShift.madrugada.simonAmount + byShift.manana.simonAmount + byShift.tarde.simonAmount,
+      simonDayPieces: byShift.madrugada.simonPieces + byShift.manana.simonPieces + byShift.tarde.simonPieces,
+    };
+  }, [selectedDate, deliveryShift, deliveryClients, osvaldoTotals, simonTotals, otherShiftsTick]);
+
   // Conteo de piezas para los botones switch de Madrugada, Mañana y Tarde
-  const madrugadaPiecesCount = useMemo(() => {
-    if (deliveryShift === 'madrugada') return grandTotalPieces;
-    return getDailyDeliveryPiecesCount(selectedDate, 'madrugada');
-  }, [selectedDate, deliveryShift, grandTotalPieces, dailyQuantities]);
+  const madrugadaPiecesCount = allShiftsDayTotals.byShift.madrugada.pieces || (
+    deliveryShift === 'madrugada' ? grandTotalPieces : getDailyDeliveryPiecesCount(selectedDate, 'madrugada')
+  );
+  const mananaPiecesCount = allShiftsDayTotals.byShift.manana.pieces || (
+    deliveryShift === 'manana' ? grandTotalPieces : getDailyDeliveryPiecesCount(selectedDate, 'manana')
+  );
+  const tardePiecesCount = allShiftsDayTotals.byShift.tarde.pieces || (
+    deliveryShift === 'tarde' ? grandTotalPieces : getDailyDeliveryPiecesCount(selectedDate, 'tarde')
+  );
 
-  const mananaPiecesCount = useMemo(() => {
-    if (deliveryShift === 'manana') return grandTotalPieces;
-    return getDailyDeliveryPiecesCount(selectedDate, 'manana');
-  }, [selectedDate, deliveryShift, grandTotalPieces, dailyQuantities]);
-
-  const tardePiecesCount = useMemo(() => {
-    if (deliveryShift === 'tarde') return grandTotalPieces;
-    return getDailyDeliveryPiecesCount(selectedDate, 'tarde');
-  }, [selectedDate, deliveryShift, grandTotalPieces, dailyQuantities]);
+  const fmtMX = (val: number) =>
+    val.toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
   const currentShiftLabel = deliveryShift === 'madrugada' 
     ? 'Madrugada (Pedidos Madrugada)' 
@@ -1824,8 +1915,8 @@ ${breadBreakdownText || '   • Sin piezas cargadas'}
               <span>🌅</span>
               <span className="truncate">{madrugadaShiftButtonText}</span>
             </div>
-            <span className="bg-slate-900 text-white text-[10px] px-2 py-0.5 rounded-full font-mono shrink-0">
-              {madrugadaPiecesCount} pzs
+            <span className="bg-slate-900 text-white text-[10px] px-2 py-0.5 rounded-full font-mono tabular-nums shrink-0">
+              ${fmtMX(allShiftsDayTotals.byShift.madrugada.amount)} · {madrugadaPiecesCount} pzs
             </span>
           </button>
 
@@ -1847,8 +1938,8 @@ ${breadBreakdownText || '   • Sin piezas cargadas'}
               <span>☀️</span>
               <span className="truncate">{morningShiftButtonText}</span>
             </div>
-            <span className="bg-slate-900 text-white text-[10px] px-2 py-0.5 rounded-full font-mono shrink-0">
-              {mananaPiecesCount} pzs
+            <span className="bg-slate-900 text-white text-[10px] px-2 py-0.5 rounded-full font-mono tabular-nums shrink-0">
+              ${fmtMX(allShiftsDayTotals.byShift.manana.amount)} · {mananaPiecesCount} pzs
             </span>
           </button>
 
@@ -1870,8 +1961,8 @@ ${breadBreakdownText || '   • Sin piezas cargadas'}
               <span>🌇</span>
               <span className="truncate">{afternoonShiftButtonText}</span>
             </div>
-            <span className="bg-white text-indigo-950 text-[10px] px-2 py-0.5 rounded-full font-mono font-bold shrink-0">
-              {tardePiecesCount} pzs
+            <span className="bg-white text-indigo-950 text-[10px] px-2 py-0.5 rounded-full font-mono tabular-nums font-bold shrink-0">
+              ${fmtMX(allShiftsDayTotals.byShift.tarde.amount)} · {tardePiecesCount} pzs
             </span>
           </button>
         </div>
@@ -1883,10 +1974,17 @@ ${breadBreakdownText || '   • Sin piezas cargadas'}
           {/* Simón */}
           <div className="flex items-center gap-1.5 bg-blue-50/80 border border-blue-200 rounded-lg px-2.5 py-1">
             <span className="text-base">🚴</span>
-            <div className="text-xs">
-              <span className="font-black text-blue-950 mr-1">Simón:</span>
-              <span className="font-mono font-bold text-blue-900">${simonTotals.amount.toFixed(2)}</span>
-              <span className="text-[10.5px] text-blue-700 ml-1">({simonTotals.pieces} pzs)</span>
+            <div className="text-xs leading-tight">
+              <div>
+                <span className="font-black text-blue-950 mr-1">Simón:</span>
+                <span className="font-mono tabular-nums font-bold text-blue-900">${fmtMX(simonTotals.amount)}</span>
+                <span className="text-[10.5px] text-blue-700 ml-1">({simonTotals.pieces} pzs)</span>
+              </div>
+              {allShiftsDayTotals.simonDayAmount !== simonTotals.amount && (
+                <div className="text-[10px] font-mono tabular-nums text-blue-700/90 font-bold">
+                  3 turnos: ${fmtMX(allShiftsDayTotals.simonDayAmount)} ({allShiftsDayTotals.simonDayPieces} pzs)
+                </div>
+              )}
             </div>
             <button
               type="button"
@@ -1921,10 +2019,17 @@ ${breadBreakdownText || '   • Sin piezas cargadas'}
           {/* Osvaldo */}
           <div className="flex items-center gap-1.5 bg-amber-50/80 border border-amber-200 rounded-lg px-2.5 py-1">
             <span className="text-base">🛵</span>
-            <div className="text-xs">
-              <span className="font-black text-amber-950 mr-1">Osvaldo:</span>
-              <span className="font-mono font-bold text-amber-950">${osvaldoTotals.amount.toFixed(2)}</span>
-              <span className="text-[10.5px] text-amber-800 ml-1">({osvaldoTotals.pieces} pzs)</span>
+            <div className="text-xs leading-tight">
+              <div>
+                <span className="font-black text-amber-950 mr-1">Osvaldo:</span>
+                <span className="font-mono tabular-nums font-bold text-amber-950">${fmtMX(osvaldoTotals.amount)}</span>
+                <span className="text-[10.5px] text-amber-800 ml-1">({osvaldoTotals.pieces} pzs)</span>
+              </div>
+              {allShiftsDayTotals.osvaldoDayAmount !== osvaldoTotals.amount && (
+                <div className="text-[10px] font-mono tabular-nums text-amber-800/90 font-bold">
+                  3 turnos: ${fmtMX(allShiftsDayTotals.osvaldoDayAmount)} ({allShiftsDayTotals.osvaldoDayPieces} pzs)
+                </div>
+              )}
             </div>
             <button
               type="button"
@@ -1957,7 +2062,7 @@ ${breadBreakdownText || '   • Sin piezas cargadas'}
           </div>
         </div>
 
-        {/* Total Turno, Botón Conectar a Caja y Selector de Modo */}
+        {/* Total Turno, Suma 3 Turnos del Día, Botón Conectar a Caja y Selector de Modo */}
         <div className="flex flex-wrap items-center gap-2.5">
           {/* Botón explícito para conectar y sincronizar todos los repartos a Caja e Historial */}
           <button
@@ -1979,12 +2084,26 @@ ${breadBreakdownText || '   • Sin piezas cargadas'}
             <span className="text-[9.5px] uppercase font-bold text-slate-400 block">
               Total {currentShiftLabel}:
             </span>
-            <div className="flex items-baseline gap-1">
-              <span className="text-base font-black font-mono text-emerald-700">
-                ${grandTotalAmount.toFixed(2)}
+            <div className="flex items-baseline justify-end gap-1">
+              <span className="text-base font-black font-mono tabular-nums text-emerald-700">
+                ${fmtMX(grandTotalAmount)}
               </span>
               <span className="text-[11px] font-bold text-slate-500">
                 ({grandTotalPieces} pzs)
+              </span>
+            </div>
+          </div>
+
+          <div className="text-right bg-slate-900 text-white px-2.5 py-1 rounded-lg border border-slate-800">
+            <span className="text-[9px] uppercase font-black text-amber-300 tracking-wide block">
+              Suma 3 turnos hoy
+            </span>
+            <div className="flex items-baseline justify-end gap-1">
+              <span className="text-sm sm:text-base font-black font-mono tabular-nums text-white">
+                ${fmtMX(allShiftsDayTotals.totalAmount)}
+              </span>
+              <span className="text-[10.5px] font-bold text-slate-300">
+                ({allShiftsDayTotals.totalPieces} pzs)
               </span>
             </div>
           </div>
@@ -2814,14 +2933,23 @@ ${breadBreakdownText || '   • Sin piezas cargadas'}
             </span>
           </div>
 
-          <div className="bg-black/15 rounded-2xl p-3 flex items-baseline justify-between">
-            <div>
-              <span className="text-[10px] uppercase font-bold text-amber-100 block">Total a Liquidar</span>
-              <span className="text-2xl font-black font-mono tracking-tight">${osvaldoTotals.amount.toFixed(2)}</span>
+          <div className="bg-black/15 rounded-2xl p-3 space-y-1.5">
+            <div className="flex items-baseline justify-between">
+              <div>
+                <span className="text-[10px] uppercase font-bold text-amber-100 block">Total a Liquidar</span>
+                <span className="text-2xl font-black font-mono tabular-nums tracking-tight">${fmtMX(osvaldoTotals.amount)}</span>
+              </div>
+              <div className="text-right">
+                <span className="text-[10px] uppercase font-bold text-amber-100 block">Piezas Cargadas</span>
+                <span className="text-lg font-black font-mono tabular-nums">{osvaldoTotals.pieces} pzs</span>
+              </div>
             </div>
-            <div className="text-right">
-              <span className="text-[10px] uppercase font-bold text-amber-100 block">Piezas Cargadas</span>
-              <span className="text-lg font-black font-mono">{osvaldoTotals.pieces} pzs</span>
+            <div className="pt-1.5 border-t border-white/15 flex items-center justify-between text-[11px] font-mono tabular-nums">
+              <span className="font-sans font-bold text-amber-100">Suma 3 turnos hoy:</span>
+              <span className="font-black text-white">
+                ${fmtMX(allShiftsDayTotals.osvaldoDayAmount)}{' '}
+                <span className="text-amber-100 font-bold">({allShiftsDayTotals.osvaldoDayPieces} pzs)</span>
+              </span>
             </div>
           </div>
 
@@ -2879,14 +3007,23 @@ ${breadBreakdownText || '   • Sin piezas cargadas'}
             </span>
           </div>
 
-          <div className="bg-black/15 rounded-2xl p-3 flex items-baseline justify-between">
-            <div>
-              <span className="text-[10px] uppercase font-bold text-blue-100 block">Total a Liquidar</span>
-              <span className="text-2xl font-black font-mono tracking-tight">${simonTotals.amount.toFixed(2)}</span>
+          <div className="bg-black/15 rounded-2xl p-3 space-y-1.5">
+            <div className="flex items-baseline justify-between">
+              <div>
+                <span className="text-[10px] uppercase font-bold text-blue-100 block">Total a Liquidar</span>
+                <span className="text-2xl font-black font-mono tabular-nums tracking-tight">${fmtMX(simonTotals.amount)}</span>
+              </div>
+              <div className="text-right">
+                <span className="text-[10px] uppercase font-bold text-blue-100 block">Piezas Cargadas</span>
+                <span className="text-lg font-black font-mono tabular-nums">{simonTotals.pieces} pzs</span>
+              </div>
             </div>
-            <div className="text-right">
-              <span className="text-[10px] uppercase font-bold text-blue-100 block">Piezas Cargadas</span>
-              <span className="text-lg font-black font-mono">{simonTotals.pieces} pzs</span>
+            <div className="pt-1.5 border-t border-white/15 flex items-center justify-between text-[11px] font-mono tabular-nums">
+              <span className="font-sans font-bold text-blue-100">Suma 3 turnos hoy:</span>
+              <span className="font-black text-white">
+                ${fmtMX(allShiftsDayTotals.simonDayAmount)}{' '}
+                <span className="text-blue-100 font-bold">({allShiftsDayTotals.simonDayPieces} pzs)</span>
+              </span>
             </div>
           </div>
 
@@ -2927,24 +3064,47 @@ ${breadBreakdownText || '   • Sin piezas cargadas'}
           </div>
         </div>
 
-        {/* RESUMEN GLOBAL DEL TURNO + BOTÓN AGREGAR CLIENTE */}
-        <div className="bg-slate-900 text-white rounded-3xl p-4 shadow-sm flex flex-col justify-between space-y-3 border border-slate-800">
+        {/* RESUMEN GLOBAL DEL TURNO + SUMA DE LOS 3 TURNOS DEL DÍA + BOTÓN AGREGAR CLIENTE */}
+        <div className="bg-slate-900 text-white rounded-3xl p-4 shadow-sm flex flex-col justify-between space-y-2.5 border border-slate-800">
           <div className="flex items-center justify-between">
             <div>
               <span className="text-[10px] uppercase font-bold text-slate-400 block tracking-wider">
                 Total {currentShiftLabel}
               </span>
-              <h3 className="text-2xl font-black font-mono text-emerald-400">
-                ${grandTotalAmount.toFixed(2)}
+              <h3 className="text-2xl font-black font-mono tabular-nums text-emerald-400">
+                ${fmtMX(grandTotalAmount)}
               </h3>
             </div>
             <div className="text-right">
               <span className="text-[10px] uppercase font-bold text-slate-400 block tracking-wider">
-                Piezas Totales
+                Piezas Turno
               </span>
-              <span className="text-xl font-black font-mono text-white">
+              <span className="text-xl font-black font-mono tabular-nums text-white">
                 {grandTotalPieces} pzs
               </span>
+            </div>
+          </div>
+
+          <div className="bg-white/5 border border-white/10 rounded-2xl px-3 py-2 space-y-1">
+            <div className="flex items-baseline justify-between gap-2">
+              <span className="text-[10px] uppercase font-black text-amber-300 tracking-wider">
+                Suma 3 turnos del día
+              </span>
+              <div className="text-right font-mono tabular-nums">
+                <span className="text-base font-black text-white">
+                  ${fmtMX(allShiftsDayTotals.totalAmount)}
+                </span>
+                <span className="text-[11px] font-bold text-slate-400 ml-1">
+                  ({allShiftsDayTotals.totalPieces} pzs)
+                </span>
+              </div>
+            </div>
+            <div className="flex items-center justify-between text-[10px] font-mono tabular-nums text-slate-400">
+              <span>Madr ${fmtMX(allShiftsDayTotals.byShift.madrugada.amount)}</span>
+              <span>·</span>
+              <span>Mañ ${fmtMX(allShiftsDayTotals.byShift.manana.amount)}</span>
+              <span>·</span>
+              <span>Tarde ${fmtMX(allShiftsDayTotals.byShift.tarde.amount)}</span>
             </div>
           </div>
 

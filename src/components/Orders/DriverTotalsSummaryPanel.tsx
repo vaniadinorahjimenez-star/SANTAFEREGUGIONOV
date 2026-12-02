@@ -1089,6 +1089,12 @@ export const DriverTotalsSummaryPanel: React.FC<DriverTotalsSummaryPanelProps> =
               ${periodTotals.tardeAmount.toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
             </strong>
           </div>
+          <div className="bg-slate-900 text-white px-3 py-1.5 rounded-xl border border-slate-800 shadow-2xs">
+            <span className="text-[10px] font-black text-amber-300 block uppercase">Suma 3 turnos</span>
+            <strong className="font-mono font-black text-white">
+              ${periodTotals.totalAmount.toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+            </strong>
+          </div>
         </div>
       </div>
 
@@ -1260,6 +1266,30 @@ export const DriverTotalsSummaryPanel: React.FC<DriverTotalsSummaryPanelProps> =
                       </div>
                     );
                   })}
+
+                  {/* Fila resumen compacta con la suma de los 3 turnos de entrega del día */}
+                  {hasDayActivity && (
+                    <div className="px-3.5 py-1.5 bg-slate-50 border-t border-slate-200 flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="text-[11px] sm:text-xs font-black uppercase tracking-tight text-slate-700 truncate">
+                          Total 3 turnos ({day.dateLabelUpper})
+                        </span>
+                        <span className="text-[11px] font-mono tabular-nums font-bold text-slate-500 shrink-0">
+                          {day.dayTotalPieces} pzs
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        {!isDayFullySettled && dayPendingAmount < day.dayTotalAmount && dayPendingAmount > 0 && (
+                          <span className="text-[10.5px] font-mono tabular-nums font-bold text-rose-700">
+                            Pend. ${dayPendingAmount.toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                          </span>
+                        )}
+                        <span className="text-sm sm:text-base font-black font-mono tabular-nums text-emerald-700">
+                          ${day.dayTotalAmount.toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                        </span>
+                      </div>
+                    </div>
+                  )}
                 </div>
               </div>
             );
