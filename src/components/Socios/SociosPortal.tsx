@@ -2057,7 +2057,7 @@ export const SociosPortal: React.FC<SociosPortalProps> = ({
                 <p className="mt-2.5 text-sm text-white/80 tabular-nums">
                   {isRoscas ? (
                     <>
-                      Comisión del {(ROSCA_COMMISSION_RATE * 100).toFixed(0)}% por cada rosca y esfera vendida
+                      Comisión del {(ROSCA_COMMISSION_RATE * 100).toFixed(0)}% sobre base de $50 por rosca (sin cajita) y por esfera vendida
                     </>
                   ) : (
                     <>

@@ -13,7 +13,8 @@ export type SocioTimeframe = 'dia' | 'semana' | 'mes';
 export type SocioBranchFilter = 'todas' | BranchId;
 export type SocioDriverFilter = 'todos' | 'simon' | 'osvaldo';
 
-export const ROSCA_COMMISSION_RATE = 0.05; // 5% de comisión sobre ventas de Roscas y Esferas
+export const ROSCA_COMMISSION_RATE = 0.05; // 5% de comisión sobre ventas de Roscas (base máx. $50, sin cajita) y Esferas
+export const ROSCA_COMMISSION_BASE_PRICE = 50; // Base máxima comisionable por Rosca ($50 MXN; la cajita de $5 no genera comisión)
 export const BARRA_FRIA_PASTEL_65_COMMISSION = 9.0; // $9.00 MXN por Pastel $65
 export const BARRA_FRIA_PASTEL_35_COMMISSION = 5.0; // $5.00 MXN por Pastel $35
 export const BARRA_FRIA_PERCENT_COMMISSION_RATE = 0.05; // 5% sobre venta para Galletas $65 y Dona Junior $15
@@ -204,10 +205,33 @@ export function classifyRoscaEsferaItem(item: TicketItem): 'rosca' | 'esfera' | 
   if (idNorm.startsWith('p_esfera') || nameNorm.includes('esfera')) {
     return 'esfera';
   }
-  if (idNorm.startsWith('p_rosca') || nameNorm.includes('rosca')) {
+  if (idNorm.startsWith('p_rosca') || idNorm === 'p_mono_rosca_120' || nameNorm.includes('rosca')) {
     return 'rosca';
   }
   return null;
+}
+
+/**
+ * Calcula la comisión para el portal de Roscas y Esferas (5%).
+ * En Rosca estándar con cajita ($55 o histórica $53), el precio base comisionable es $50 MXN por pieza
+ * (la cajita de $5 no genera comisión). En Moño Rosca ($120) u otras presentaciones mayores, aplica el 5% normal.
+ */
+export function computeRoscaEsferaCommission(
+  subCategory: 'rosca' | 'esfera',
+  unitPrice: number,
+  quantity: number,
+  revenue: number
+): number {
+  if (quantity <= 0) return 0;
+  if (subCategory === 'rosca') {
+    const effectiveUnitPrice = unitPrice > 0 ? unitPrice : revenue / quantity;
+    const commissionableUnitPrice =
+      effectiveUnitPrice > ROSCA_COMMISSION_BASE_PRICE && effectiveUnitPrice <= 60
+        ? ROSCA_COMMISSION_BASE_PRICE
+        : effectiveUnitPrice;
+    return Math.round(commissionableUnitPrice * quantity * ROSCA_COMMISSION_RATE * 100) / 100;
+  }
+  return Math.round(revenue * ROSCA_COMMISSION_RATE * 100) / 100;
 }
 
 /**
@@ -290,8 +314,10 @@ function getCanonicalProductDisplay(
   if (barraFriaKind === 'galletas_65' || idNorm === 'p_galletas_65') return { key: 'galletas_65', name: 'Galletas $65' };
   if (barraFriaKind === 'dona_junior' || idNorm === 'p_dona_junior_15') return { key: 'dona_junior_15', name: 'Dona Junior $15' };
 
-  if (idNorm === 'p_rosca_50') return { key: 'rosca_50', name: 'Rosca $50' };
+  if (idNorm === 'p_rosca_50') return { key: 'rosca_50', name: 'Rosca Bolsita $50' };
+  if (idNorm === 'p_rosca_55') return { key: 'rosca_55', name: 'Rosca Cajita $55' };
   if (idNorm === 'p_rosca_53') return { key: 'rosca_53', name: 'Rosca $53' };
+  if (idNorm === 'p_mono_rosca_120') return { key: 'mono_rosca_120', name: 'Moño Rosca $120' };
   if (idNorm === 'p_esfera_35') return { key: 'esfera_35', name: 'Esfera $35' };
   if (idNorm === 'p_gelatina_20') return { key: 'gelatina_20', name: 'Gelatina $20' };
   if (idNorm === 'p_arroz_leche_25') return { key: 'arroz_leche_25', name: 'Arroz con Leche $25' };
@@ -880,8 +906,8 @@ export function buildSocioReport(
       const unitPrice = Number(item.price) || 0;
       const revenue = Number(item.total) || unitPrice * qty;
       const commission =
-        portal === 'roscas'
-          ? Math.round(revenue * ROSCA_COMMISSION_RATE * 100) / 100
+        portal === 'roscas' && (subCategory === 'rosca' || subCategory === 'esfera')
+          ? computeRoscaEsferaCommission(subCategory, unitPrice, qty, revenue)
           : barraFriaKind
           ? computeBarraFriaCommission(barraFriaKind, qty, revenue)
           : 0;
@@ -920,7 +946,7 @@ export function buildSocioReport(
     });
 
     for (const entry of simonRoscas) {
-      const commission = Math.round(entry.revenue * ROSCA_COMMISSION_RATE * 100) / 100;
+      const commission = computeRoscaEsferaCommission('rosca', entry.unitPrice, entry.quantity, entry.revenue);
       registerMatchedLine({
         ticketId: entry.id,
         folio: entry.folio,

@@ -159,8 +159,9 @@ function computeShortGoal(props: SocioGoalCardProps): ComputedGoal {
     const stepTarget = (milestonesCompleted + 1) * step;
     const remaining = Math.max(0, stepTarget - currentPieces);
     const progressPct = Math.min(100, Math.round((currentPieces / stepTarget) * 100));
-    const avgPrice = currentPieces > 0 ? currentRevenue / currentPieces : 50;
-    const projectedCommission = Math.round(stepTarget * avgPrice * ROSCA_COMMISSION_RATE * 100) / 100;
+    const avgCommissionPerPiece =
+      currentPieces > 0 ? props.currentCommission / currentPieces : 50 * ROSCA_COMMISSION_RATE;
+    const projectedCommission = Math.round(stepTarget * avgCommissionPerPiece * 100) / 100;
 
     let motivationHeadline = '¡Arranca tu siguiente meta corta!';
     if (progressPct >= 80) motivationHeadline = '¡Ya casi la alcanzas, último empujón!';

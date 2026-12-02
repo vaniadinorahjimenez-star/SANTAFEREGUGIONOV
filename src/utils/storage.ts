@@ -176,8 +176,9 @@ export const DEFAULT_PRODUCTS: BreadProduct[] = [
   { id: 'p_miel_170', name: 'Miel $170', price: 170, category: 'Lácteos y Acompañamientos', isQuickPreset: true },
   { id: 'p_nata', name: 'Nata $90', price: 90, category: 'Lácteos y Acompañamientos', isQuickPreset: true },
   { id: 'p_cajeta_130', name: 'Cajeta $130', price: 130, category: 'Lácteos y Acompañamientos', isQuickPreset: true },
-  { id: 'p_rosca_50', name: 'Rosca $50', price: 50, category: 'Pan Dulce Tradicional', isQuickPreset: true },
-  { id: 'p_rosca_53', name: 'Rosca $53', price: 53, category: 'Pan Dulce Tradicional', isQuickPreset: true },
+  { id: 'p_rosca_55', name: 'Rosca Cajita $55', price: 55, category: 'Pan Dulce Tradicional', isQuickPreset: true },
+  { id: 'p_rosca_50', name: 'Rosca Bolsita $50', price: 50, category: 'Pan Dulce Tradicional', isQuickPreset: true },
+  { id: 'p_mono_rosca_120', name: 'Moño Rosca $120', price: 120, category: 'Pan Dulce Tradicional', isQuickPreset: true },
   { id: 'p_esfera_35', name: 'Esfera $35', price: 35, category: 'Pan Dulce Tradicional', isQuickPreset: true },
   { id: 'p_dona_junior_15', name: 'Dona Junior $15', price: 15, category: 'Pan Dulce Tradicional', isQuickPreset: true },
   { id: 'p_dona_especial_20', name: 'Dona Especial $20', price: 20, category: 'Pan Dulce Tradicional', isQuickPreset: true },
@@ -838,6 +839,18 @@ export function loadProducts(): BreadProduct[] {
         p8Product.name = 'Dona Mini $8';
         p8Product.category = 'Pan Dulce Tradicional';
         p8Product.isQuickPreset = true;
+        updated = true;
+      }
+      // Actualizar catálogo de Roscas: Rosca Bolsita $50 y Rosca Cajita $55 (reemplaza Rosca $53)
+      const rosca50 = stored.find(p => p.id === 'p_rosca_50');
+      if (rosca50 && rosca50.name !== 'Rosca Bolsita $50') {
+        rosca50.name = 'Rosca Bolsita $50';
+        rosca50.price = 50;
+        updated = true;
+      }
+      const rosca53Idx = stored.findIndex(p => p.id === 'p_rosca_53');
+      if (rosca53Idx >= 0) {
+        stored.splice(rosca53Idx, 1);
         updated = true;
       }
       if (updated) {

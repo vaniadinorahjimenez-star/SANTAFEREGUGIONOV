@@ -105,16 +105,16 @@ export const BREAD_CATEGORIES: Record<BreadClassificationKey, BreadCategoryDefin
   },
   rosca: {
     key: 'rosca',
-    label: 'Roscas ($50)',
-    shortLabel: 'Roscas ($50)',
-    targetPrice: 50,
+    label: 'Roscas ($50 / $55)',
+    shortLabel: 'Roscas ($50/$55)',
+    targetPrice: 55,
     color: '#B45309',
     chartColor: '#B45309',
     bgColor: 'bg-amber-100',
     borderColor: 'border-amber-600',
     textColor: 'text-amber-950',
     emoji: '🥨',
-    description: 'Roscas ($50)'
+    description: 'Roscas ($50 bolsita / $55 cajita)'
   },
   otros: {
     key: 'otros',
@@ -178,7 +178,7 @@ export function classifyBreadItem(price: number, name?: string, category?: strin
   if (roundedPrice === 20) return 'especial';
   if (roundedPrice === 25) return 'muerto_tradicional';
   if (roundedPrice === 35) return 'muerto_relleno';
-  if (roundedPrice === 50 || roundedPrice === 53) return 'rosca';
+  if (roundedPrice === 50 || roundedPrice === 53 || roundedPrice === 55) return 'rosca';
 
   // 2. Coincidencias por nombre
   if (normName.includes('rosca')) {
@@ -272,7 +272,7 @@ export function homologateProductDisplay(item: {
     };
   }
   if (catKey === 'rosca') {
-    return { displayName: 'Roscas ($50)', categoryKey: 'rosca', emoji: def.emoji, color: def.color, isBread: true };
+    return { displayName: 'Roscas ($50 / $55)', categoryKey: 'rosca', emoji: def.emoji, color: def.color, isBread: true };
   }
 
   const clean = (item.name || '').trim();

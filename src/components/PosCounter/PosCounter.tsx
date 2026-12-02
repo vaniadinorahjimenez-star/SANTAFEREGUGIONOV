@@ -352,7 +352,7 @@ export const PosCounter: React.FC<PosCounterProps> = ({
   // Postres selection modal
   const [showPostresModal, setShowPostresModal] = useState<boolean>(false);
 
-  // Rosca / Esfera selection modal (Rosca $50, Rosca $53 o Esfera $35)
+  // Rosca / Esfera selection modal (Rosca Cajita $55, Rosca Bolsita $50, Moño Rosca $120 o Esfera $35)
   const [showRoscaModal, setShowRoscaModal] = useState<boolean>(false);
 
   // Donas selection modal (Dona Junior $15 o Dona Especial $20)
@@ -475,22 +475,31 @@ export const PosCounter: React.FC<PosCounterProps> = ({
       description: 'Cajeta Tradicional $130'
     },
     {
+      id: 'p_rosca_55',
+      name: 'Rosca Cajita $55',
+      title: 'ROSCA CAJITA 55',
+      price: 55,
+      emoji: '🥮',
+      tag: 'Pan',
+      description: 'Rosca con cajita $55'
+    },
+    {
       id: 'p_rosca_50',
-      name: 'Rosca $50',
-      title: 'ROSCA 50',
+      name: 'Rosca Bolsita $50',
+      title: 'ROSCA BOLSITA 50',
       price: 50,
       emoji: '🥮',
       tag: 'Pan',
-      description: 'Rosca Tradicional $50'
+      description: 'Rosca en bolsita $50'
     },
     {
-      id: 'p_rosca_53',
-      name: 'Rosca $53',
-      title: 'ROSCA 53',
-      price: 53,
-      emoji: '🥮',
+      id: 'p_mono_rosca_120',
+      name: 'Moño Rosca $120',
+      title: 'MOÑO ROSCA 120',
+      price: 120,
+      emoji: '🎀',
       tag: 'Pan',
-      description: 'Rosca $53'
+      description: 'Moño Rosca $120'
     },
     {
       id: 'p_esfera_35',
@@ -740,6 +749,7 @@ export const PosCounter: React.FC<PosCounterProps> = ({
       price === 25 ? 'Panqué Nuez/Elote ($25)' :
       price === 30 ? 'Pan Especial ($30)' :
       price === 35 ? 'Baguette Rústica ($35)' :
+      price === 55 ? 'Rosca Cajita $55' :
       price === 90 ? 'Rosca Mediana ($90)' :
       price === 100 ? 'Pastel / Tarta ($100)' :
       price === 150 ? 'Pastel Grande 3 Leches ($150)' :
@@ -2175,7 +2185,7 @@ export const PosCounter: React.FC<PosCounterProps> = ({
                 <ChevronDown className="w-3.5 h-3.5 text-amber-800 shrink-0 ml-1 group-hover:translate-y-0.5 transition-transform" />
               </button>
 
-              {/* 4. ROSCA / ESFERA (Abre Ventana Emergente: Rosca $50, Rosca $53 o Esfera $35) */}
+              {/* 4. ROSCA / ESFERA (Abre Ventana Emergente: Rosca Cajita $55, Rosca Bolsita $50, Moño Rosca $120 o Esfera $35) */}
               <button
                 id="companion-btn-rosca-dropdown"
                 type="button"
@@ -2184,13 +2194,13 @@ export const PosCounter: React.FC<PosCounterProps> = ({
                   setShowRoscaModal(true);
                 }}
                 className="touch-pos-btn select-none group relative bg-gradient-to-b from-yellow-50 via-amber-50 to-orange-100 hover:from-yellow-100 active:from-amber-200 border-2 border-amber-400 hover:border-amber-600 rounded-xl px-2 py-1.5 flex items-center justify-between transition-all duration-75 active:scale-95 shadow-2xs h-[46px] sm:h-[48px] flex-1 min-w-[110px] sm:min-w-[120px] cursor-pointer"
-                title="Rosca $50, Rosca $53 o Esfera $35"
+                title="Rosca Cajita $55, Rosca Bolsita $50, Moño Rosca $120 o Esfera $35"
               >
                 <div className="flex items-center gap-1.5 min-w-0">
                   <span className="text-base shrink-0">🥮</span>
                   <div className="text-left leading-tight">
                     <div className="text-[11px] sm:text-xs font-black text-amber-950 whitespace-nowrap">ROSCA</div>
-                    <div className="text-[8px] sm:text-[8.5px] font-bold text-amber-800 leading-none mt-0.5 whitespace-nowrap">50 / 53 / Esf 35</div>
+                    <div className="text-[8px] sm:text-[8.5px] font-bold text-amber-800 leading-none mt-0.5 whitespace-nowrap">55 / 50 / 120 / Esf 35</div>
                   </div>
                 </div>
                 <ChevronDown className="w-3.5 h-3.5 text-amber-800 shrink-0 ml-1 group-hover:translate-y-0.5 transition-transform" />
@@ -3863,7 +3873,7 @@ export const PosCounter: React.FC<PosCounterProps> = ({
         </div>
       )}
 
-      {/* Modal / Selector Rápido de Rosca y Esfera (Rosca $50, Rosca $53 o Esfera $35) */}
+      {/* Modal / Selector Rápido de Rosca y Esfera (Rosca Cajita $55, Rosca Bolsita $50 o Esfera $35) */}
       {showRoscaModal && (
         <div
           className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4"
@@ -3895,13 +3905,40 @@ export const PosCounter: React.FC<PosCounterProps> = ({
               </button>
             </div>
 
-            <div className="grid grid-cols-3 gap-2.5 my-4">
-              {/* 1. Rosca $50 */}
+            <div className="grid grid-cols-2 gap-2.5 my-4">
+              {/* 1. Rosca Cajita $55 */}
+              <button
+                id="rosca-opt-rosca-55"
+                type="button"
+                onClick={() => {
+                  handleAddPrice(55, 'Rosca Cajita $55', 'p_rosca_55');
+                  setShowRoscaModal(false);
+                }}
+                className="group relative bg-gradient-to-b from-yellow-50 to-white hover:from-yellow-100 hover:to-amber-50 border-2 border-amber-400 hover:border-amber-700 rounded-2xl p-3 flex flex-col items-center justify-center text-center transition-all active:scale-95 shadow-sm hover:shadow-md cursor-pointer h-32"
+              >
+                <span className="text-3xl mb-1">📦</span>
+                <span className="text-2xl font-black text-amber-950 group-hover:text-amber-700 tracking-tight">
+                  $55
+                </span>
+                <span className="text-xs font-black text-amber-900 mt-0.5 leading-tight">
+                  Rosca Cajita
+                </span>
+                <span className="text-[10px] font-bold text-amber-700 leading-tight">
+                  Con cajita
+                </span>
+                {selectedMultiplier > 1 && (
+                  <span className="mt-1 bg-amber-700 text-white text-[9px] font-black px-1.5 py-0.2 rounded-full shadow-xs">
+                    =${selectedMultiplier * 55}
+                  </span>
+                )}
+              </button>
+
+              {/* 2. Rosca Bolsita $50 */}
               <button
                 id="rosca-opt-rosca-50"
                 type="button"
                 onClick={() => {
-                  handleAddPrice(50, 'Rosca $50', 'p_rosca_50');
+                  handleAddPrice(50, 'Rosca Bolsita $50', 'p_rosca_50');
                   setShowRoscaModal(false);
                 }}
                 className="group relative bg-gradient-to-b from-amber-50 to-white hover:from-amber-100 hover:to-amber-50 border-2 border-amber-300 hover:border-amber-600 rounded-2xl p-3 flex flex-col items-center justify-center text-center transition-all active:scale-95 shadow-sm hover:shadow-md cursor-pointer h-32"
@@ -3910,8 +3947,11 @@ export const PosCounter: React.FC<PosCounterProps> = ({
                 <span className="text-2xl font-black text-amber-950 group-hover:text-amber-700 tracking-tight">
                   $50
                 </span>
-                <span className="text-xs font-black text-amber-900 mt-0.5">
-                  Rosca $50
+                <span className="text-xs font-black text-amber-900 mt-0.5 leading-tight">
+                  Rosca Bolsita
+                </span>
+                <span className="text-[10px] font-bold text-amber-700 leading-tight">
+                  En bolsita
                 </span>
                 {selectedMultiplier > 1 && (
                   <span className="mt-1 bg-amber-600 text-white text-[9px] font-black px-1.5 py-0.2 rounded-full shadow-xs">
@@ -3920,31 +3960,31 @@ export const PosCounter: React.FC<PosCounterProps> = ({
                 )}
               </button>
 
-              {/* 2. Rosca $53 */}
+              {/* 3. Moño Rosca $120 */}
               <button
-                id="rosca-opt-rosca-53"
+                id="rosca-opt-mono-rosca-120"
                 type="button"
                 onClick={() => {
-                  handleAddPrice(53, 'Rosca $53', 'p_rosca_53');
+                  handleAddPrice(120, 'Moño Rosca $120', 'p_mono_rosca_120');
                   setShowRoscaModal(false);
                 }}
-                className="group relative bg-gradient-to-b from-yellow-50 to-white hover:from-yellow-100 hover:to-amber-50 border-2 border-amber-400 hover:border-amber-700 rounded-2xl p-3 flex flex-col items-center justify-center text-center transition-all active:scale-95 shadow-sm hover:shadow-md cursor-pointer h-32"
+                className="group relative bg-gradient-to-b from-rose-50 to-white hover:from-rose-100 hover:to-amber-50 border-2 border-rose-400 hover:border-rose-700 rounded-2xl p-3 flex flex-col items-center justify-center text-center transition-all active:scale-95 shadow-sm hover:shadow-md cursor-pointer h-32"
               >
-                <span className="text-3xl mb-1">🥮</span>
-                <span className="text-2xl font-black text-amber-950 group-hover:text-amber-700 tracking-tight">
-                  $53
+                <span className="text-3xl mb-1">🎀</span>
+                <span className="text-2xl font-black text-rose-950 group-hover:text-rose-700 tracking-tight">
+                  $120
                 </span>
-                <span className="text-xs font-black text-amber-900 mt-0.5">
-                  Rosca $53
+                <span className="text-xs font-black text-rose-900 mt-0.5 leading-tight">
+                  Moño Rosca
                 </span>
                 {selectedMultiplier > 1 && (
-                  <span className="mt-1 bg-amber-700 text-white text-[9px] font-black px-1.5 py-0.2 rounded-full shadow-xs">
-                    =${selectedMultiplier * 53}
+                  <span className="mt-1 bg-rose-700 text-white text-[9px] font-black px-1.5 py-0.2 rounded-full shadow-xs">
+                    =${selectedMultiplier * 120}
                   </span>
                 )}
               </button>
 
-              {/* 3. Esfera $35 */}
+              {/* 4. Esfera $35 */}
               <button
                 id="rosca-opt-esfera-35"
                 type="button"
