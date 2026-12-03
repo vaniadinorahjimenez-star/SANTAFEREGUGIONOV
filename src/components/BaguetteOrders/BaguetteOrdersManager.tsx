@@ -185,11 +185,12 @@ export const BaguetteOrdersManager: React.FC<BaguetteOrdersManagerProps> = ({
   const [toastNotice, setToastNotice] = useState<string>('');
   const [copiedBakerText, setCopiedBakerText] = useState<boolean>(false);
 
-  // Filtros de la lista de pedidos
+  // Filtros de la lista de pedidos y matriz de acumulados
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [statusFilter, setStatusFilter] = useState<'todos' | 'pendiente' | 'en_camino' | 'entregado'>('todos');
   const [hourListFilter, setHourListFilter] = useState<string>('todos');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [showAllHoursInMatrix, setShowAllHoursInMatrix] = useState<boolean>(false);
 
   const showToast = (msg: string) => {
     setToastNotice(msg);
@@ -677,6 +678,119 @@ export const BaguetteOrdersManager: React.FC<BaguetteOrdersManagerProps> = ({
     };
   }, [dateBaguetteOrders]);
 
+  // Acumulado sincronizado del día por HORA y por TIPO (para la tabla horaria y las tarjetas de total diario)
+  const accumulationMatrix = useMemo(() => {
+    const scopedOrders = dateBaguetteOrders.filter(o =>
+      bakerTicketScope === 'branch' ? getOrderBranch(o) === selectedBranch : true
+    );
+
+    const flavorTotalsMap = new Map<string, number>();
+    const flavorByHourMap = new Map<string, Map<string, number>>();
+    const hourMap = new Map<
+      string,
+      {
+        hour: string;
+        hourLabel: string;
+        totalPieces: number;
+        refugioPieces: number;
+        zakiaPieces: number;
+        ordersCount: number;
+        byFlavor: Record<string, number>;
+      }
+    >();
+
+    HOURLY_SLOTS.forEach(h => {
+      hourMap.set(h, {
+        hour: h,
+        hourLabel: formatHourLabel12(h),
+        totalPieces: 0,
+        refugioPieces: 0,
+        zakiaPieces: 0,
+        ordersCount: 0,
+        byFlavor: {}
+      });
+    });
+
+    let grandTotalPieces = 0;
+    let totalRefugioPieces = 0;
+    let totalZakiaPieces = 0;
+
+    scopedOrders.forEach(order => {
+      const slot = normalizeSlotHour(order.deliveryTime);
+      const branch = getOrderBranch(order);
+      const row = hourMap.get(slot);
+      if (!row) return;
+      row.ordersCount += 1;
+
+      (order.items || []).forEach(it => {
+        const qty = Number(it.quantity) || 0;
+        if (qty <= 0) return;
+        const flavor = (it.name || 'Baguette').trim();
+        grandTotalPieces += qty;
+        row.totalPieces += qty;
+        row.byFlavor[flavor] = (row.byFlavor[flavor] || 0) + qty;
+        if (branch === 'zakia') {
+          row.zakiaPieces += qty;
+          totalZakiaPieces += qty;
+        } else {
+          row.refugioPieces += qty;
+          totalRefugioPieces += qty;
+        }
+
+        flavorTotalsMap.set(flavor, (flavorTotalsMap.get(flavor) || 0) + qty);
+        if (!flavorByHourMap.has(flavor)) {
+          flavorByHourMap.set(flavor, new Map<string, number>());
+        }
+        const fHourMap = flavorByHourMap.get(flavor)!;
+        fHourMap.set(slot, (fHourMap.get(slot) || 0) + qty);
+      });
+    });
+
+    const flavorsSorted = Array.from(flavorTotalsMap.entries())
+      .map(([flavor, total]) => {
+        const fHours = flavorByHourMap.get(flavor) || new Map<string, number>();
+        const hours = Array.from(fHours.entries())
+          .sort(([a], [b]) => a.localeCompare(b))
+          .map(([hour, quantity]) => ({
+            hour,
+            hourLabel: formatHourLabel12(hour),
+            quantity
+          }));
+        return { flavor, total, hours };
+      })
+      .sort((a, b) => b.total - a.total || a.flavor.localeCompare(b.flavor));
+
+    const allRows = HOURLY_SLOTS.map(h => {
+      const row = hourMap.get(h)!;
+      const remaining = Math.max(0, MAX_BAGUETTES_PER_HOUR - row.totalPieces);
+      return {
+        ...row,
+        remaining,
+        isFull: remaining <= 0
+      };
+    });
+
+    const activeRows = allRows.filter(r => r.totalPieces > 0);
+
+    return {
+      flavorsSorted,
+      allRows,
+      activeRows,
+      grandTotalPieces,
+      totalOrders: scopedOrders.length,
+      totalRefugioPieces,
+      totalZakiaPieces
+    };
+  }, [dateBaguetteOrders, bakerTicketScope, selectedBranch]);
+
+  const openExternalLink = (url: string) => {
+    const a = document.createElement('a');
+    a.href = url;
+    a.target = '_blank';
+    a.rel = 'noopener noreferrer';
+    a.click();
+  };
+
   const handleCopyBakerTicket = async () => {
     const text = buildBakerBaguetteText(bakerProductionData);
     try {
@@ -691,8 +805,7 @@ export const BaguetteOrdersManager: React.FC<BaguetteOrdersManagerProps> = ({
 
   const handleWhatsAppBakerTicket = () => {
     const text = buildBakerBaguetteText(bakerProductionData);
-    const url = `https://wa.me/?text=${encodeURIComponent(text)}`;
-    window.open(url, '_blank');
+    openExternalLink(`https://wa.me/?text=${encodeURIComponent(text)}`);
   };
 
   const handleWhatsAppCustomerTicket = (order: BakeryOrder) => {
@@ -723,7 +836,7 @@ export const BaguetteOrdersManager: React.FC<BaguetteOrdersManagerProps> = ({
     const url = phone
       ? `https://wa.me/${phone}?text=${encodeURIComponent(msg)}`
       : `https://wa.me/?text=${encodeURIComponent(msg)}`;
-    window.open(url, '_blank');
+    openExternalLink(url);
   };
 
   return (
@@ -908,23 +1021,91 @@ export const BaguetteOrdersManager: React.FC<BaguetteOrdersManagerProps> = ({
         </div>
       </section>
 
-      {/* 2. GRID PRINCIPAL: IZQUIERDA (HORARIOS + CAPTURA + LISTA) / DERECHA (TICKET PANADEROS) */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
-        {/* COLUMNA IZQUIERDA (7/12) */}
-        <div className="lg:col-span-7 space-y-4">
-          {/* A. PANEL DE HORARIOS CON CAPACIDAD DE 120 BAGUETTES / HORA */}
-          <section className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 space-y-3">
+      {/* ===================================================================== */}
+      {/* 2. PRIMERO: CAPTURA CLARA DE PEDIDO (CLIENTE, TELÉFONO, HORA, SABORES) */}
+      {/* ===================================================================== */}
+      <section className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-6">
+        <form onSubmit={handleSubmitOrder} className="space-y-6">
+          {/* Título claro del pedido activo */}
+          <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-slate-100">
+            <div>
+              <h2 className="text-lg sm:text-xl font-bold text-slate-900 tracking-tight">
+                {editingOrderId
+                  ? `Editando Pedido #${extractOrderNumber(allBaguetteOrders.find(o => o.id === editingOrderId) || ({} as BakeryOrder))}`
+                  : `Nuevo Pedido #${nextOrderNumber}`}
+              </h2>
+              <p className="text-xs sm:text-sm text-slate-500 mt-0.5 tabular-nums">
+                Centro: <strong className="text-slate-800">{getBranchDisplayName(selectedBranch)}</strong>
+                <span className="mx-1.5" aria-hidden="true">·</span>
+                Fecha: <strong className="text-slate-800">{formatFriendlyDateEs(selectedDate)}</strong>
+              </p>
+            </div>
+
+            {editingOrderId && (
+              <button
+                type="button"
+                onClick={() => resetForm()}
+                className="px-3.5 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-50 cursor-pointer"
+              >
+                Cancelar edición
+              </button>
+            )}
+          </div>
+
+          {/* PASO 1: NOMBRE DEL CLIENTE Y TELÉFONO */}
+          <div className="grid grid-cols-1 md:grid-cols-12 gap-4">
+            <div className="md:col-span-6">
+              <label htmlFor="bag-customer-name" className="block text-sm font-bold text-slate-800 mb-1.5">
+                1. Nombre del cliente
+              </label>
+              <div className="relative">
+                <User className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                <input
+                  id="bag-customer-name"
+                  type="text"
+                  value={customerName}
+                  onChange={e => {
+                    setCustomerName(e.target.value);
+                    setFormError('');
+                  }}
+                  placeholder="Ej. María López"
+                  className="w-full min-h-[48px] pl-10 pr-4 rounded-xl border border-slate-300 text-base font-medium text-slate-900 placeholder:text-slate-400 focus:border-[#D95D39] focus:ring-2 focus:ring-[#D95D39]/15 outline-none"
+                />
+              </div>
+            </div>
+
+            <div className="md:col-span-6">
+              <label htmlFor="bag-customer-phone" className="block text-sm font-bold text-slate-800 mb-1.5">
+                2. Teléfono / WhatsApp
+              </label>
+              <div className="relative">
+                <Phone className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                <input
+                  id="bag-customer-phone"
+                  type="tel"
+                  value={customerPhone}
+                  onChange={e => setCustomerPhone(e.target.value)}
+                  placeholder="Ej. 442 123 4567"
+                  className="w-full min-h-[48px] pl-10 pr-4 rounded-xl border border-slate-300 text-base font-mono text-slate-900 placeholder:text-slate-400 focus:border-[#D95D39] focus:ring-2 focus:ring-[#D95D39]/15 outline-none"
+                />
+              </div>
+            </div>
+          </div>
+
+          {/* PASO 2: HORA DE RECOLECCIÓN (SELECCIÓN VISUAL RÁPIDA CON CUPO DE 120/HR) */}
+          <div className="space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <h2 className="text-base font-bold text-slate-900">
-                  Horarios disponibles (máx. {MAX_BAGUETTES_PER_HOUR}/hora)
-                </h2>
-                <p className="text-xs text-slate-500">
-                  Toca una hora para asignarla al pedido. Los horarios llenos se marcan automáticamente.
-                </p>
+              <div className="flex items-center gap-2">
+                <Clock className="w-4 h-4 text-[#D95D39]" />
+                <span className="text-sm font-bold text-slate-800">
+                  3. Hora de recolección
+                </span>
+                <span className="text-xs text-slate-500 tabular-nums">
+                  · Seleccionada: <strong className="text-slate-900">{formatHourLabel12(selectedHour)}</strong> ({currentSlotInfo.remaining} libres de {MAX_BAGUETTES_PER_HOUR})
+                </span>
               </div>
 
-              <div className="inline-flex items-center p-0.5 bg-slate-100 rounded-lg border border-slate-200 text-[11px]">
+              <div className="inline-flex items-center p-0.5 bg-slate-100 rounded-lg border border-slate-200 text-xs">
                 <button
                   type="button"
                   onClick={() => setCapacityScope('global')}
@@ -934,7 +1115,7 @@ export const BaguetteOrdersManager: React.FC<BaguetteOrdersManagerProps> = ({
                       : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
-                  Horno compartido
+                  Cupo compartido (120/hr)
                 </button>
                 <button
                   type="button"
@@ -950,10 +1131,9 @@ export const BaguetteOrdersManager: React.FC<BaguetteOrdersManagerProps> = ({
               </div>
             </div>
 
-            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2">
+            <div className="grid grid-cols-3 sm:grid-cols-5 lg:grid-cols-7 gap-2">
               {HOURLY_SLOTS.map(hour => {
                 const slot = hourlyCapacityMap[hour];
-                const pct = Math.min(100, Math.round((slot.used / MAX_BAGUETTES_PER_HOUR) * 100));
                 const isSelected = selectedHour === hour;
                 const isLow = !slot.isFull && slot.remaining <= 30;
 
@@ -967,620 +1147,484 @@ export const BaguetteOrdersManager: React.FC<BaguetteOrdersManagerProps> = ({
                       setSelectedHour(hour);
                       setFormError('');
                     }}
-                    className={`text-left p-2.5 rounded-xl border transition-all ${
+                    className={`min-h-[54px] px-2.5 py-2 rounded-xl border text-left transition-all flex flex-col justify-between ${
                       slot.isFull && !isSelected
-                        ? 'bg-slate-100 border-slate-200 text-slate-400 cursor-not-allowed opacity-75'
+                        ? 'bg-slate-100 border-slate-200 text-slate-400 cursor-not-allowed opacity-70'
                         : isSelected
                           ? 'bg-slate-900 text-white border-slate-900 shadow-xs cursor-pointer'
                           : 'bg-white hover:bg-slate-50 border-slate-200 text-slate-800 cursor-pointer'
                     }`}
                   >
-                    <div className="flex items-center justify-between gap-1">
-                      <span className="text-xs font-bold tabular-nums">{slot.hourLabel}</span>
-                      <span
-                        className={`text-[10px] font-semibold ${
-                          slot.isFull
-                            ? 'text-rose-600'
-                            : isSelected
-                              ? 'text-amber-300'
-                              : isLow
-                                ? 'text-amber-700'
-                                : 'text-emerald-700'
-                        }`}
-                      >
-                        {slot.isFull ? 'Lleno' : `Libres ${slot.remaining}`}
-                      </span>
-                    </div>
-
-                    <div className="mt-1.5 flex items-baseline justify-between font-mono tabular-nums text-[11px]">
-                      <span className={isSelected ? 'text-white font-bold' : 'text-slate-700 font-semibold'}>
-                        {slot.used}/{MAX_BAGUETTES_PER_HOUR}
-                      </span>
-                      {capacityScope === 'global' && (slot.refugioUsed > 0 || slot.zakiaUsed > 0) && (
-                        <span className={`text-[10px] ${isSelected ? 'text-slate-300' : 'text-slate-400'}`}>
-                          R:{slot.refugioUsed} · Z:{slot.zakiaUsed}
-                        </span>
-                      )}
-                    </div>
-
-                    <div className={`mt-1.5 h-1.5 w-full rounded-full overflow-hidden ${isSelected ? 'bg-white/20' : 'bg-slate-100'}`}>
-                      <div
-                        className={`h-full rounded-full transition-all ${
-                          slot.isFull
-                            ? 'bg-rose-500'
+                    <span className="text-xs sm:text-sm font-bold tabular-nums leading-tight">
+                      {slot.hourLabel}
+                    </span>
+                    <span
+                      className={`text-[11px] font-semibold font-mono tabular-nums ${
+                        slot.isFull
+                          ? 'text-rose-600'
+                          : isSelected
+                            ? 'text-amber-300'
                             : isLow
-                              ? 'bg-amber-500'
-                              : isSelected
-                                ? 'bg-emerald-400'
-                                : 'bg-emerald-600'
-                        }`}
-                        style={{ width: `${pct}%` }}
-                      />
-                    </div>
+                              ? 'text-amber-700'
+                              : 'text-emerald-700'
+                      }`}
+                    >
+                      {slot.isFull ? 'Lleno' : `${slot.remaining} libres`}
+                    </span>
                   </button>
                 );
               })}
             </div>
-          </section>
+          </div>
 
-          {/* B. FORMULARIO RÁPIDO DE NUEVO PEDIDO */}
-          <section className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5">
-            <form onSubmit={handleSubmitOrder} className="space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100">
-                <div>
-                  <h2 className="text-base font-bold text-slate-900">
-                    {editingOrderId
-                      ? `Editando Pedido #${extractOrderNumber(allBaguetteOrders.find(o => o.id === editingOrderId) || ({} as BakeryOrder))}`
-                      : `Nuevo Pedido #${nextOrderNumber}`}
-                  </h2>
-                  <p className="text-xs text-slate-500 tabular-nums">
-                    Centro: <strong className="text-slate-800">{getBranchDisplayName(selectedBranch)}</strong>
-                    <span className="mx-1.5" aria-hidden="true">·</span>
-                    Recolección: <strong className="text-slate-800">{formatShortDateEs(selectedDate)} a las {formatHourLabel12(selectedHour)}</strong>
-                  </p>
-                </div>
-
-                {editingOrderId && (
-                  <button
-                    type="button"
-                    onClick={() => resetForm()}
-                    className="px-3 py-1.5 rounded-lg border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-50 cursor-pointer"
-                  >
-                    Cancelar edición
-                  </button>
-                )}
+          {/* Alerta si la cantidad excede el cupo restante del horario elegido */}
+          {exceedsSelectedSlot && (
+            <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-300 flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm text-amber-950">
+              <div className="flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0" />
+                <span>
+                  En <strong>{currentSlotInfo.hourLabel}</strong> solo quedan{' '}
+                  <strong className="font-mono">{currentSlotInfo.remaining}</strong> baguettes disponibles (estás pidiendo{' '}
+                  <strong className="font-mono">{formTotalPieces}</strong>).
+                </span>
               </div>
-
-              {/* Nombre, Teléfono y Horario */}
-              <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
-                <div className="sm:col-span-5">
-                  <label htmlFor="bag-customer-name" className="block text-xs font-semibold text-slate-700 mb-1">
-                    Nombre del cliente
-                  </label>
-                  <div className="relative">
-                    <User className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                    <input
-                      id="bag-customer-name"
-                      type="text"
-                      value={customerName}
-                      onChange={e => {
-                        setCustomerName(e.target.value);
-                        setFormError('');
-                      }}
-                      placeholder="Ej. María López"
-                      className="w-full pl-9 pr-3 py-2.5 rounded-xl border border-slate-200 text-sm text-slate-900 focus:border-[#D95D39] focus:ring-2 focus:ring-[#D95D39]/15 outline-none"
-                    />
-                  </div>
-                </div>
-
-                <div className="sm:col-span-4">
-                  <label htmlFor="bag-customer-phone" className="block text-xs font-semibold text-slate-700 mb-1">
-                    Teléfono / WhatsApp
-                  </label>
-                  <div className="relative">
-                    <Phone className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                    <input
-                      id="bag-customer-phone"
-                      type="tel"
-                      value={customerPhone}
-                      onChange={e => setCustomerPhone(e.target.value)}
-                      placeholder="Ej. 442 123 4567"
-                      className="w-full pl-9 pr-3 py-2.5 rounded-xl border border-slate-200 text-sm text-slate-900 font-mono focus:border-[#D95D39] focus:ring-2 focus:ring-[#D95D39]/15 outline-none"
-                    />
-                  </div>
-                </div>
-
-                <div className="sm:col-span-3">
-                  <label htmlFor="bag-pickup-hour" className="block text-xs font-semibold text-slate-700 mb-1">
-                    Hora de recolección
-                  </label>
-                  <div className="relative">
-                    <Clock className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                    <select
-                      id="bag-pickup-hour"
-                      value={selectedHour}
-                      onChange={e => {
-                        setSelectedHour(e.target.value);
-                        setFormError('');
-                      }}
-                      className="w-full pl-9 pr-3 py-2.5 rounded-xl border border-slate-200 text-sm font-semibold text-slate-900 bg-white focus:border-[#D95D39] focus:ring-2 focus:ring-[#D95D39]/15 outline-none cursor-pointer"
-                    >
-                      {HOURLY_SLOTS.map(h => {
-                        const s = hourlyCapacityMap[h];
-                        return (
-                          <option key={h} value={h} disabled={s.isFull && selectedHour !== h}>
-                            {s.hourLabel} ({s.isFull ? 'Lleno' : `${s.remaining} libres`})
-                          </option>
-                        );
-                      })}
-                    </select>
-                  </div>
-                </div>
-              </div>
-
-              {/* Alerta si la cantidad excede el cupo restante del horario elegido */}
-              {exceedsSelectedSlot && (
-                <div className="p-3 rounded-xl bg-amber-50 border border-amber-300 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-950">
-                  <div className="flex items-center gap-2">
-                    <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0" />
-                    <span>
-                      En <strong>{currentSlotInfo.hourLabel}</strong> solo quedan{' '}
-                      <strong className="font-mono">{currentSlotInfo.remaining}</strong> baguettes disponibles (estás pidiendo{' '}
-                      <strong className="font-mono">{formTotalPieces}</strong>).
-                    </span>
-                  </div>
-                  {nextFittingSlot && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSelectedHour(nextFittingSlot);
-                        setFormError('');
-                      }}
-                      className="px-3 py-1.5 rounded-lg bg-amber-700 hover:bg-amber-800 text-white font-semibold cursor-pointer whitespace-nowrap"
-                    >
-                      Cambiar a {formatHourLabel12(nextFittingSlot)}
-                    </button>
-                  )}
-                </div>
-              )}
-
-              {/* Selección de Sabores */}
-              <div className="space-y-2.5">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-semibold text-slate-700">
-                    Sabores y cantidad de baguettes
-                  </span>
-                  <span className="text-xs font-mono tabular-nums text-slate-600">
-                    Total pedido: <strong className="text-slate-900">{formTotalPieces} pzs</strong>
-                  </span>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                  {availableFlavors.map(flavor => {
-                    const qty = flavorQuantities[flavor] || 0;
-                    const active = qty > 0;
-                    return (
-                      <div
-                        key={flavor}
-                        className={`flex items-center justify-between gap-2 px-3 py-2 rounded-xl border transition-colors ${
-                          active
-                            ? 'bg-amber-50/70 border-amber-400'
-                            : 'bg-slate-50/60 border-slate-200'
-                        }`}
-                      >
-                        <span className={`text-sm font-semibold truncate ${active ? 'text-slate-900' : 'text-slate-700'}`}>
-                          {flavor}
-                        </span>
-
-                        <div className="flex items-center gap-1 shrink-0">
-                          <button
-                            type="button"
-                            onClick={() => adjustFlavorQty(flavor, -1)}
-                            disabled={qty === 0}
-                            className="w-8 h-8 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 disabled:opacity-40 flex items-center justify-center text-slate-700 cursor-pointer"
-                            aria-label={`Restar ${flavor}`}
-                          >
-                            <Minus className="w-3.5 h-3.5" />
-                          </button>
-
-                          <input
-                            type="number"
-                            min={0}
-                            max={MAX_BAGUETTES_PER_HOUR}
-                            value={qty === 0 ? '' : qty}
-                            placeholder="0"
-                            onChange={e => setFlavorQty(flavor, parseInt(e.target.value || '0', 10))}
-                            className="w-12 h-8 text-center font-mono tabular-nums font-bold text-sm rounded-lg border border-slate-200 bg-white text-slate-900 outline-none focus:border-[#D95D39]"
-                            aria-label={`Cantidad de ${flavor}`}
-                          />
-
-                          <button
-                            type="button"
-                            onClick={() => adjustFlavorQty(flavor, 1)}
-                            className="w-8 h-8 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 flex items-center justify-center text-slate-900 cursor-pointer"
-                            aria-label={`Sumar 1 ${flavor}`}
-                          >
-                            <Plus className="w-3.5 h-3.5" />
-                          </button>
-
-                          <button
-                            type="button"
-                            onClick={() => adjustFlavorQty(flavor, 5)}
-                            className="h-8 px-2 rounded-lg border border-slate-200 bg-white hover:bg-amber-100 text-[11px] font-mono font-bold text-slate-700 cursor-pointer"
-                            title={`Sumar 5 de ${flavor}`}
-                          >
-                            +5
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => adjustFlavorQty(flavor, 10)}
-                            className="h-8 px-2 rounded-lg border border-slate-200 bg-white hover:bg-amber-100 text-[11px] font-mono font-bold text-slate-700 cursor-pointer"
-                            title={`Sumar 10 de ${flavor}`}
-                          >
-                            +10
-                          </button>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-
-                {/* Agregar otro sabor especial al vuelo */}
-                <div className="flex items-center gap-2 pt-1">
-                  <input
-                    type="text"
-                    value={newFlavorInput}
-                    onChange={e => setNewFlavorInput(e.target.value)}
-                    onKeyDown={e => {
-                      if (e.key === 'Enter') {
-                        e.preventDefault();
-                        handleAddCustomFlavor();
-                      }
-                    }}
-                    placeholder="¿Otro sabor? Ej. Tres Quesos, Aceituna, Cebolla..."
-                    className="flex-1 px-3 py-2 rounded-xl border border-slate-200 text-xs text-slate-800 focus:border-[#D95D39] outline-none"
-                  />
-                  <button
-                    type="button"
-                    onClick={handleAddCustomFlavor}
-                    disabled={!newFlavorInput.trim()}
-                    className="px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 disabled:opacity-40 text-xs font-semibold text-slate-800 cursor-pointer whitespace-nowrap"
-                  >
-                    + Agregar sabor
-                  </button>
-                </div>
-              </div>
-
-              {/* Nota opcional + Botón guardar */}
-              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 pt-1">
-                <input
-                  type="text"
-                  value={notes}
-                  onChange={e => setNotes(e.target.value)}
-                  placeholder="Nota opcional (ej. bien doraditas, partidas a la mitad...)"
-                  className="flex-1 px-3 py-2.5 rounded-xl border border-slate-200 text-xs sm:text-sm text-slate-800 focus:border-[#D95D39] outline-none"
-                />
-
-                <button
-                  id="bag-save-order-btn"
-                  type="submit"
-                  disabled={exceedsSelectedSlot || formTotalPieces === 0}
-                  className="px-5 py-2.5 rounded-xl bg-[#D95D39] hover:bg-[#c44e2c] disabled:bg-slate-300 disabled:cursor-not-allowed text-white text-sm font-bold transition-colors cursor-pointer whitespace-nowrap"
-                >
-                  {editingOrderId
-                    ? `Guardar cambios (${formTotalPieces} pzs)`
-                    : `Guardar Pedido #${nextOrderNumber}${formTotalPieces > 0 ? ` (${formTotalPieces} pzs)` : ''}`}
-                </button>
-              </div>
-
-              {formError && (
-                <p className="text-xs font-semibold text-rose-700 bg-rose-50 border border-rose-200 rounded-xl px-3 py-2">
-                  {formError}
-                </p>
-              )}
-            </form>
-          </section>
-
-          {/* C. LISTA DE PEDIDOS DEL DÍA (DEL CENTRO SELECCIONADO) */}
-          <section className="bg-white rounded-2xl border border-slate-200 overflow-hidden">
-            <div className="p-4 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <h2 className="text-base font-bold text-slate-900">
-                  Pedidos de {getBranchDisplayName(selectedBranch)}
-                </h2>
-                <p className="text-xs text-slate-500 tabular-nums">
-                  {branchDateOrders.length} {branchDateOrders.length === 1 ? 'pedido' : 'pedidos'}
-                  <span className="mx-1.5" aria-hidden="true">·</span>
-                  {selectedBranch === 'zakia' ? daySummary.zakiaPieces : daySummary.refugioPieces} baguettes en total
-                </p>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2">
-                <div className="relative">
-                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
-                  <input
-                    type="text"
-                    value={searchQuery}
-                    onChange={e => setSearchQuery(e.target.value)}
-                    placeholder="Buscar cliente o #..."
-                    className="pl-8 pr-3 py-1.5 rounded-lg border border-slate-200 text-xs text-slate-800 w-40 sm:w-48 outline-none focus:border-[#D95D39]"
-                  />
-                </div>
-
-                <select
-                  value={hourListFilter}
-                  onChange={e => setHourListFilter(e.target.value)}
-                  className="px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-semibold text-slate-700 bg-white outline-none cursor-pointer"
-                  aria-label="Filtrar pedidos por horario"
-                >
-                  <option value="todos">Todas las horas</option>
-                  {HOURLY_SLOTS.map(h => (
-                    <option key={h} value={h}>
-                      {formatHourLabel12(h)}
-                    </option>
-                  ))}
-                </select>
-
-                <div className="inline-flex items-center p-0.5 bg-slate-100 rounded-lg border border-slate-200 text-[11px]">
-                  {(
-                    [
-                      { id: 'todos', label: 'Todos' },
-                      { id: 'pendiente', label: 'Pend.' },
-                      { id: 'en_camino', label: 'Listos' },
-                      { id: 'entregado', label: 'Entreg.' }
-                    ] as const
-                  ).map(tab => (
-                    <button
-                      key={tab.id}
-                      type="button"
-                      onClick={() => setStatusFilter(tab.id)}
-                      className={`px-2 py-1 rounded-md font-semibold transition-colors cursor-pointer whitespace-nowrap ${
-                        statusFilter === tab.id
-                          ? 'bg-white text-slate-900 shadow-2xs'
-                          : 'text-slate-600 hover:text-slate-900'
-                      }`}
-                    >
-                      {tab.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            </div>
-
-            {filteredBranchOrders.length === 0 ? (
-              <div className="p-8 text-center space-y-1">
-                <p className="text-sm font-semibold text-slate-700">
-                  {branchDateOrders.length === 0
-                    ? `Aún no hay pedidos de baguettes en ${getBranchDisplayName(selectedBranch)} para esta fecha.`
-                    : 'Ningún pedido coincide con los filtros seleccionados.'}
-                </p>
-                <p className="text-xs text-slate-500">
-                  Registra el primer pedido arriba y se le asignará automáticamente el <strong>Pedido #{nextOrderNumber}</strong>.
-                </p>
-              </div>
-            ) : (
-              <div className="divide-y divide-slate-100">
-                {filteredBranchOrders.map(order => {
-                  const orderNum = extractOrderNumber(order);
-                  const totalPzs = getOrderTotalPieces(order);
-                  const statusLabel =
-                    order.deliveryStatus === 'entregado'
-                      ? 'Entregado'
-                      : order.deliveryStatus === 'en_camino'
-                        ? 'Listo'
-                        : 'Pendiente';
-                  const statusColor =
-                    order.deliveryStatus === 'entregado'
-                      ? 'bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100'
-                      : order.deliveryStatus === 'en_camino'
-                        ? 'bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-100'
-                        : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100';
-
-                  return (
-                    <div
-                      key={order.id}
-                      className="px-4 py-3 hover:bg-slate-50/70 transition-colors flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-                    >
-                      <div className="min-w-0 space-y-1">
-                        <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-                          <span className="font-mono tabular-nums text-sm font-bold text-[#D95D39]">
-                            Pedido #{orderNum}
-                          </span>
-                          <span className="text-slate-300" aria-hidden="true">·</span>
-                          <span className="text-sm font-bold text-slate-900 truncate">
-                            {order.customerName}
-                          </span>
-                          <span className="text-slate-300" aria-hidden="true">·</span>
-                          <span className="font-mono tabular-nums text-xs font-semibold text-slate-700">
-                            {formatHourLabel12(order.deliveryTime)}
-                          </span>
-                          {order.customerPhone && (
-                            <>
-                              <span className="text-slate-300" aria-hidden="true">·</span>
-                              <span className="font-mono text-xs text-slate-500">
-                                {order.customerPhone}
-                              </span>
-                            </>
-                          )}
-                        </div>
-
-                        <div className="text-xs text-slate-600 tabular-nums">
-                          {(order.items || [])
-                            .filter(it => (Number(it.quantity) || 0) > 0)
-                            .map((it, idx) => (
-                              <span key={`${order.id}_${it.name}_${idx}`}>
-                                {idx > 0 && <span className="mx-1.5 text-slate-300">·</span>}
-                                <strong className="text-slate-900">{it.quantity}</strong> {it.name}
-                              </span>
-                            ))}
-                          <span className="mx-1.5 text-slate-300">—</span>
-                          <strong className="font-mono text-slate-900">{totalPzs} pzs</strong>
-                        </div>
-
-                        {order.notes && (
-                          <p className="text-xs text-slate-500 italic">Nota: {order.notes}</p>
-                        )}
-                      </div>
-
-                      <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => handleCycleStatus(order)}
-                          className={`px-2.5 py-1.5 rounded-lg border text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${statusColor}`}
-                          title="Cambiar estado (Pendiente → Listo → Entregado)"
-                        >
-                          {statusLabel}
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => printCustomerBaguetteTicket(order, settings)}
-                          className="p-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 cursor-pointer"
-                          title={`Imprimir comprobante Pedido #${orderNum}`}
-                          aria-label={`Imprimir comprobante Pedido #${orderNum}`}
-                        >
-                          <Printer className="w-3.5 h-3.5" />
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => handleWhatsAppCustomerTicket(order)}
-                          className="p-2 rounded-lg border border-slate-200 bg-white hover:bg-emerald-50 text-emerald-700 cursor-pointer"
-                          title={`Enviar resumen por WhatsApp a ${order.customerName}`}
-                          aria-label={`Enviar WhatsApp a ${order.customerName}`}
-                        >
-                          <MessageCircle className="w-3.5 h-3.5" />
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => handleStartEdit(order)}
-                          className="p-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 cursor-pointer"
-                          title={`Editar Pedido #${orderNum}`}
-                          aria-label={`Editar Pedido #${orderNum}`}
-                        >
-                          <Edit3 className="w-3.5 h-3.5" />
-                        </button>
-
-                        {confirmDeleteId === order.id ? (
-                          <div className="flex items-center gap-1 bg-rose-50 border border-rose-200 rounded-lg px-2 py-1">
-                            <button
-                              type="button"
-                              onClick={() => handleConfirmDelete(order)}
-                              className="text-xs font-bold text-rose-700 hover:text-rose-900 cursor-pointer"
-                            >
-                              Eliminar
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setConfirmDeleteId(null)}
-                              className="text-slate-400 hover:text-slate-700 cursor-pointer"
-                              aria-label="Cancelar"
-                            >
-                              <X className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => setConfirmDeleteId(order.id)}
-                            className="p-2 rounded-lg border border-slate-200 bg-white hover:bg-rose-50 text-slate-500 hover:text-rose-700 cursor-pointer"
-                            title={`Eliminar Pedido #${orderNum}`}
-                            aria-label={`Eliminar Pedido #${orderNum}`}
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </section>
-        </div>
-
-        {/* COLUMNA DERECHA (5/12): TICKET CONSOLIDADO DE PRODUCCIÓN PARA PANADEROS */}
-        <aside className="lg:col-span-5 lg:sticky lg:top-16 space-y-3">
-          <div className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 space-y-4">
-            <div className="flex flex-wrap items-start justify-between gap-2">
-              <div>
-                <h2 className="text-base font-bold text-slate-900">
-                  Ticket para Panaderos
-                </h2>
-                <p className="text-xs text-slate-500">
-                  Total agrupado por sabor y horario para hornear.
-                </p>
-              </div>
-
-              {/* Alcance del ticket: Ambas sucursales o solo sucursal activa */}
-              <div className="inline-flex items-center p-0.5 bg-slate-100 rounded-lg border border-slate-200 text-[11px]">
+              {nextFittingSlot && (
                 <button
                   type="button"
                   onClick={() => {
-                    setBakerTicketScope('todas');
-                    setBakerHourFilter('todos');
+                    setSelectedHour(nextFittingSlot);
+                    setFormError('');
                   }}
-                  className={`px-2.5 py-1 rounded-md font-semibold transition-colors cursor-pointer whitespace-nowrap ${
-                    bakerTicketScope === 'todas'
-                      ? 'bg-slate-900 text-white'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
+                  className="px-3.5 py-2 rounded-lg bg-amber-700 hover:bg-amber-800 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
                 >
-                  Ambas (Ref + Zak)
+                  Cambiar a {formatHourLabel12(nextFittingSlot)}
                 </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setBakerTicketScope('branch');
-                    setBakerHourFilter('todos');
-                  }}
-                  className={`px-2.5 py-1 rounded-md font-semibold transition-colors cursor-pointer whitespace-nowrap ${
-                    bakerTicketScope === 'branch'
-                      ? 'bg-slate-900 text-white'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  Solo {getBranchDisplayName(selectedBranch)}
-                </button>
-              </div>
+              )}
+            </div>
+          )}
+
+          {/* PASO 3: CANTIDADES Y TIPOS DE SABORES (GRANDE Y CLARO PARA CLIENTE Y MOSTRADOR) */}
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <span className="text-sm font-bold text-slate-800">
+                4. Cantidades y tipos de sabores
+              </span>
+              <span className="text-sm font-mono tabular-nums text-slate-600">
+                Total de este pedido:{' '}
+                <strong className="text-lg text-[#D95D39]">{formTotalPieces}</strong>{' '}
+                {formTotalPieces === 1 ? 'baguette' : 'baguettes'}
+              </span>
             </div>
 
-            {/* Filtro opcional de horario para el ticket del panadero */}
-            {activeHoursForBakerFilter.length > 1 && (
-              <div className="flex flex-wrap items-center gap-1.5 text-xs">
-                <span className="text-slate-500 font-medium">Horario:</span>
-                <button
-                  type="button"
-                  onClick={() => setBakerHourFilter('todos')}
-                  className={`px-2.5 py-1 rounded-lg border font-semibold cursor-pointer ${
-                    bakerHourFilter === 'todos'
-                      ? 'bg-slate-900 text-white border-slate-900'
-                      : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
-                  }`}
-                >
-                  Todo el día
-                </button>
-                {activeHoursForBakerFilter.map(h => (
-                  <button
-                    key={h}
-                    type="button"
-                    onClick={() => setBakerHourFilter(h)}
-                    className={`px-2.5 py-1 rounded-lg border font-mono font-semibold cursor-pointer ${
-                      bakerHourFilter === h
-                        ? 'bg-slate-900 text-white border-slate-900'
-                        : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
+              {availableFlavors.map(flavor => {
+                const qty = flavorQuantities[flavor] || 0;
+                const active = qty > 0;
+                return (
+                  <div
+                    key={flavor}
+                    className={`flex items-center justify-between gap-2 px-3.5 py-3 rounded-xl border transition-colors ${
+                      active
+                        ? 'bg-amber-50/80 border-amber-400'
+                        : 'bg-slate-50/70 border-slate-200'
                     }`}
                   >
-                    {formatHourLabel12(h)}
-                  </button>
+                    <span className={`text-sm sm:text-base font-bold truncate ${active ? 'text-slate-950' : 'text-slate-700'}`}>
+                      {flavor}
+                    </span>
+
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => adjustFlavorQty(flavor, -1)}
+                        disabled={qty === 0}
+                        className="w-9 h-9 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 disabled:opacity-35 flex items-center justify-center text-slate-800 cursor-pointer"
+                        aria-label={`Restar ${flavor}`}
+                      >
+                        <Minus className="w-4 h-4" />
+                      </button>
+
+                      <input
+                        type="number"
+                        min={0}
+                        max={MAX_BAGUETTES_PER_HOUR}
+                        value={qty === 0 ? '' : qty}
+                        placeholder="0"
+                        onChange={e => setFlavorQty(flavor, parseInt(e.target.value || '0', 10))}
+                        className="w-12 h-9 text-center font-mono tabular-nums font-bold text-base rounded-lg border border-slate-300 bg-white text-slate-950 outline-none focus:border-[#D95D39]"
+                        aria-label={`Cantidad de ${flavor}`}
+                      />
+
+                      <button
+                        type="button"
+                        onClick={() => adjustFlavorQty(flavor, 1)}
+                        className="w-9 h-9 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 flex items-center justify-center text-slate-900 cursor-pointer"
+                        aria-label={`Sumar 1 ${flavor}`}
+                      >
+                        <Plus className="w-4 h-4" />
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => adjustFlavorQty(flavor, 5)}
+                        className="h-9 px-2 rounded-lg border border-slate-200 bg-white hover:bg-amber-100 text-xs font-mono font-bold text-slate-700 cursor-pointer"
+                        title={`Sumar 5 de ${flavor}`}
+                      >
+                        +5
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => adjustFlavorQty(flavor, 10)}
+                        className="h-9 px-2 rounded-lg border border-slate-200 bg-white hover:bg-amber-100 text-xs font-mono font-bold text-slate-700 cursor-pointer"
+                        title={`Sumar 10 de ${flavor}`}
+                      >
+                        +10
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Agregar otro sabor especial al vuelo */}
+            <div className="flex items-center gap-2 pt-1 max-w-xl">
+              <input
+                type="text"
+                value={newFlavorInput}
+                onChange={e => setNewFlavorInput(e.target.value)}
+                onKeyDown={e => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    handleAddCustomFlavor();
+                  }
+                }}
+                placeholder="¿Otro sabor? Ej. Tres Quesos, Aceituna, Cebolla..."
+                className="flex-1 min-h-[42px] px-3.5 rounded-xl border border-slate-200 text-sm text-slate-800 focus:border-[#D95D39] outline-none"
+              />
+              <button
+                type="button"
+                onClick={handleAddCustomFlavor}
+                disabled={!newFlavorInput.trim()}
+                className="min-h-[42px] px-4 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 disabled:opacity-40 text-xs sm:text-sm font-semibold text-slate-800 cursor-pointer whitespace-nowrap"
+              >
+                + Agregar sabor
+              </button>
+            </div>
+          </div>
+
+          {/* Resumen rápido visible para confirmar con el cliente antes de guardar */}
+          {formTotalPieces > 0 && (
+            <div className="px-4 py-3 rounded-xl bg-[#FAF8F6] border border-slate-200 flex flex-wrap items-center justify-between gap-2 text-sm">
+              <div className="text-slate-700">
+                <strong className="text-slate-950">
+                  {customerName.trim() || `Pedido #${nextOrderNumber}`}
+                </strong>
+                <span className="mx-1.5 text-slate-400">·</span>
+                <strong className="font-mono text-slate-900">{formatHourLabel12(selectedHour)}</strong>
+                <span className="mx-1.5 text-slate-400">·</span>
+                <span>
+                  {(Object.entries(flavorQuantities) as Array<[string, number]>)
+                    .filter(([, q]) => q > 0)
+                    .map(([f, q]) => `${q} ${f}`)
+                    .join(', ')}
+                </span>
+              </div>
+              <span className="font-mono font-bold text-slate-950 tabular-nums whitespace-nowrap">
+                Total: {formTotalPieces} pzs
+              </span>
+            </div>
+          )}
+
+          {/* Nota opcional + Botón guardar */}
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 pt-1">
+            <input
+              type="text"
+              value={notes}
+              onChange={e => setNotes(e.target.value)}
+              placeholder="Nota opcional (ej. bien doraditas, partidas a la mitad...)"
+              className="flex-1 min-h-[48px] px-4 rounded-xl border border-slate-200 text-sm text-slate-800 focus:border-[#D95D39] outline-none"
+            />
+
+            <button
+              id="bag-save-order-btn"
+              type="submit"
+              disabled={exceedsSelectedSlot || formTotalPieces === 0}
+              className="min-h-[48px] px-6 rounded-xl bg-[#D95D39] hover:bg-[#c44e2c] disabled:bg-slate-300 disabled:cursor-not-allowed text-white text-sm sm:text-base font-bold transition-colors cursor-pointer whitespace-nowrap"
+            >
+              {editingOrderId
+                ? `Guardar cambios (${formTotalPieces} pzs)`
+                : `Guardar Pedido #${nextOrderNumber}${formTotalPieces > 0 ? ` (${formTotalPieces} pzs)` : ''}`}
+            </button>
+          </div>
+
+          {formError && (
+            <p className="text-xs sm:text-sm font-semibold text-rose-700 bg-rose-50 border border-rose-200 rounded-xl px-4 py-2.5">
+              {formError}
+            </p>
+          )}
+        </form>
+      </section>
+
+      {/* ===================================================================== */}
+      {/* 3. ABAJO: ACUMULADO POR HORAS Y ACUMULADO TOTAL DEL DÍA (TIPO Y HORA) */}
+      {/* ===================================================================== */}
+      <section className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-6 space-y-5">
+        {/* Encabezado común y filtro de sucursal para acumulados y ticket panaderos */}
+        <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-slate-100">
+          <div>
+            <h2 className="text-lg font-bold text-slate-900 tracking-tight">
+              Acumulado por Hora y Total del Día
+            </h2>
+            <p className="text-xs sm:text-sm text-slate-500 tabular-nums mt-0.5">
+              {formatFriendlyDateEs(selectedDate)}
+              <span className="mx-1.5" aria-hidden="true">·</span>
+              Total acumulado:{' '}
+              <strong className="text-slate-900">{accumulationMatrix.grandTotalPieces} baguettes</strong> ({accumulationMatrix.totalOrders}{' '}
+              {accumulationMatrix.totalOrders === 1 ? 'pedido' : 'pedidos'})
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="inline-flex items-center p-1 bg-slate-100 rounded-xl border border-slate-200 text-xs">
+              <button
+                type="button"
+                onClick={() => {
+                  setBakerTicketScope('todas');
+                  setBakerHourFilter('todos');
+                }}
+                className={`px-3 py-1.5 rounded-lg font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                  bakerTicketScope === 'todas'
+                    ? 'bg-slate-900 text-white'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Ambas (Refugio + Zakia)
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setBakerTicketScope('branch');
+                  setBakerHourFilter('todos');
+                }}
+                className={`px-3 py-1.5 rounded-lg font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                  bakerTicketScope === 'branch'
+                    ? 'bg-slate-900 text-white'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Solo {getBranchDisplayName(selectedBranch)}
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {/* A) ACUMULADO POR HORA (MATRIZ HORA × TIPO DE SABOR + TOTAL DEL DÍA) */}
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm sm:text-base font-bold text-slate-900">
+                Acumulado por Hora (desglosado por tipo)
+              </h3>
+              <p className="text-xs text-slate-500">
+                Cantidad de baguettes por cada horario y cada sabor, con cupo de {MAX_BAGUETTES_PER_HOUR}/hora.
+              </p>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setShowAllHoursInMatrix(v => !v)}
+              className="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-semibold text-slate-700 cursor-pointer whitespace-nowrap"
+            >
+              {showAllHoursInMatrix ? 'Mostrar solo horas con pedidos' : 'Ver todas las horas (8 AM - 8 PM)'}
+            </button>
+          </div>
+
+          {accumulationMatrix.grandTotalPieces === 0 && !showAllHoursInMatrix ? (
+            <div className="rounded-xl border border-slate-200 bg-[#FAF8F6] p-6 text-center text-sm text-slate-500">
+              Aún no hay baguettes acumuladas para esta fecha. Al guardar el primer pedido arriba aparecerá el desglose por hora y por sabor aquí.
+            </div>
+          ) : (
+            <div className="overflow-x-auto rounded-xl border border-slate-200">
+              <table className="w-full text-left border-collapse text-xs sm:text-sm">
+                <thead>
+                  <tr className="bg-slate-50 border-b border-slate-200 text-slate-600">
+                    <th className="py-2.5 px-3 font-bold whitespace-nowrap">Hora</th>
+                    {(accumulationMatrix.flavorsSorted.length > 0
+                      ? accumulationMatrix.flavorsSorted.map(f => f.flavor)
+                      : DEFAULT_BAGUETTE_FLAVORS.map(f => f.name)
+                    ).map(flavor => (
+                      <th key={flavor} className="py-2.5 px-3 font-bold text-right whitespace-nowrap">
+                        {flavor}
+                      </th>
+                    ))}
+                    <th className="py-2.5 px-3 font-bold text-right whitespace-nowrap text-slate-900 bg-slate-100/70">
+                      Total Hora
+                    </th>
+                    <th className="py-2.5 px-3 font-bold text-right whitespace-nowrap">
+                      Cupo (/{MAX_BAGUETTES_PER_HOUR})
+                    </th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {(showAllHoursInMatrix ? accumulationMatrix.allRows : accumulationMatrix.activeRows).map(row => {
+                    const flavorsCols =
+                      accumulationMatrix.flavorsSorted.length > 0
+                        ? accumulationMatrix.flavorsSorted.map(f => f.flavor)
+                        : DEFAULT_BAGUETTE_FLAVORS.map(f => f.name);
+                    const isLow = !row.isFull && row.remaining <= 30;
+                    return (
+                      <tr
+                        key={row.hour}
+                        className={`hover:bg-slate-50/70 transition-colors ${
+                          row.totalPieces === 0 ? 'text-slate-400' : 'text-slate-800'
+                        }`}
+                      >
+                        <td className="py-2.5 px-3 font-mono font-bold whitespace-nowrap text-slate-900">
+                          {row.hourLabel}
+                          {bakerTicketScope === 'todas' && (row.refugioPieces > 0 || row.zakiaPieces > 0) && (
+                            <span className="block font-sans text-[11px] font-normal text-slate-500 tabular-nums">
+                              Ref: {row.refugioPieces} · Zak: {row.zakiaPieces}
+                            </span>
+                          )}
+                        </td>
+                        {flavorsCols.map(flavor => {
+                          const q = row.byFlavor[flavor] || 0;
+                          return (
+                            <td
+                              key={`${row.hour}_${flavor}`}
+                              className={`py-2.5 px-3 text-right font-mono tabular-nums whitespace-nowrap ${
+                                q > 0 ? 'font-bold text-slate-900' : 'text-slate-300'
+                              }`}
+                            >
+                              {q > 0 ? q : '—'}
+                            </td>
+                          );
+                        })}
+                        <td className="py-2.5 px-3 text-right font-mono font-bold tabular-nums whitespace-nowrap text-slate-950 bg-slate-50/80">
+                          {row.totalPieces}
+                        </td>
+                        <td
+                          className={`py-2.5 px-3 text-right font-mono text-xs font-semibold tabular-nums whitespace-nowrap ${
+                            row.isFull
+                              ? 'text-rose-600'
+                              : isLow
+                                ? 'text-amber-700'
+                                : 'text-emerald-700'
+                          }`}
+                        >
+                          {row.isFull ? 'Lleno' : `${row.remaining} libres`}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+                {accumulationMatrix.grandTotalPieces > 0 && (
+                  <tfoot>
+                    <tr className="bg-slate-900 text-white border-t-2 border-slate-900">
+                      <td className="py-3 px-3 font-bold whitespace-nowrap">
+                        TOTAL DEL DÍA
+                      </td>
+                      {accumulationMatrix.flavorsSorted.map(f => (
+                        <td
+                          key={`total_${f.flavor}`}
+                          className="py-3 px-3 text-right font-mono font-bold tabular-nums whitespace-nowrap"
+                        >
+                          {f.total}
+                        </td>
+                      ))}
+                      <td className="py-3 px-3 text-right font-mono font-black text-base tabular-nums whitespace-nowrap text-amber-300">
+                        {accumulationMatrix.grandTotalPieces}
+                      </td>
+                      <td className="py-3 px-3 text-right text-xs text-slate-300 whitespace-nowrap tabular-nums">
+                        {accumulationMatrix.totalOrders}{' '}
+                        {accumulationMatrix.totalOrders === 1 ? 'pedido' : 'pedidos'}
+                      </td>
+                    </tr>
+                  </tfoot>
+                )}
+              </table>
+            </div>
+          )}
+        </div>
+
+        {/* B) ACUMULADO TOTAL DEL DÍA POR TIPO (CON DESGLOSE POR HORA) + TICKET PARA PANADEROS */}
+        <div className="pt-4 border-t border-slate-100 grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+          {/* Acumulado Total por Día (por tipo y sus horas) */}
+          <div className="lg:col-span-7 space-y-3">
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <div>
+                <h3 className="text-sm sm:text-base font-bold text-slate-900">
+                  Acumulado Total del Día por Tipo
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Total de cada sabor en el día y en qué horarios sale cada tanda.
+                </p>
+              </div>
+              <span className="font-mono font-black text-lg text-[#D95D39] tabular-nums">
+                {accumulationMatrix.grandTotalPieces} baguettes
+              </span>
+            </div>
+
+            {accumulationMatrix.flavorsSorted.length === 0 ? (
+              <div className="rounded-xl border border-slate-200 bg-[#FAF8F6] p-6 text-center text-xs text-slate-500">
+                Sin totales acumulados todavía para esta fecha.
+              </div>
+            ) : (
+              <div className="divide-y divide-slate-100 rounded-xl border border-slate-200 overflow-hidden">
+                {accumulationMatrix.flavorsSorted.map(item => (
+                  <div
+                    key={item.flavor}
+                    className="px-4 py-3 bg-white flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-sm sm:text-base font-bold text-slate-900">
+                        {item.flavor}
+                      </div>
+                      <div className="text-xs text-slate-600 mt-0.5 tabular-nums">
+                        {item.hours.map((h, idx) => (
+                          <span key={`${item.flavor}_${h.hour}`}>
+                            {idx > 0 && <span className="mx-1.5 text-slate-300">·</span>}
+                            <span className="font-mono text-slate-500">{h.hourLabel}:</span>{' '}
+                            <strong className="font-mono text-slate-900">{h.quantity}</strong>
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="font-mono font-black text-xl text-slate-950 tabular-nums shrink-0">
+                      {item.total} <span className="text-xs font-semibold text-slate-500">pzs</span>
+                    </div>
+                  </div>
                 ))}
               </div>
             )}
+          </div>
 
-            {/* Vista previa tipo ticket térmico (lista para cocina / horno) */}
+          {/* Ticket Consolidado listo para Imprimir / Enviar a Panaderos */}
+          <div className="lg:col-span-5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-sm sm:text-base font-bold text-slate-900">
+                Ticket para Panaderos
+              </h3>
+              {activeHoursForBakerFilter.length > 1 && (
+                <select
+                  value={bakerHourFilter}
+                  onChange={e => setBakerHourFilter(e.target.value)}
+                  className="px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-semibold text-slate-700 bg-white outline-none cursor-pointer"
+                  aria-label="Filtrar ticket panadero por horario"
+                >
+                  <option value="todos">Todo el día</option>
+                  {activeHoursForBakerFilter.map(h => (
+                    <option key={h} value={h}>
+                      Solo {formatHourLabel12(h)}
+                    </option>
+                  ))}
+                </select>
+              )}
+            </div>
+
             <div className="rounded-xl bg-[#FAF8F6] border border-slate-200 p-4 font-mono text-slate-900 space-y-3">
-              <div className="text-center pb-3 border-b border-dashed border-slate-300 space-y-0.5">
+              <div className="text-center pb-2.5 border-b border-dashed border-slate-300 space-y-0.5">
                 <div className="text-xs font-bold tracking-wide">PANADERÍA SANTA FÉ</div>
                 <div className="text-sm font-black">PRODUCCIÓN BAGUETTES</div>
                 <div className="text-[11px] font-bold text-slate-700">
@@ -1593,91 +1637,43 @@ export const BaguetteOrdersManager: React.FC<BaguetteOrdersManagerProps> = ({
               </div>
 
               {bakerProductionData.totalPieces === 0 ? (
-                <div className="py-6 text-center font-sans text-xs text-slate-500">
-                  Sin baguettes programadas para este filtro. Al guardar pedidos aparecerán aquí sumados por sabor.
+                <div className="py-5 text-center font-sans text-xs text-slate-500">
+                  Sin baguettes programadas para este filtro.
                 </div>
               ) : (
                 <>
-                  {/* Total por sabor */}
-                  <div className="space-y-1.5">
-                    <div className="text-[11px] font-bold text-slate-500 tracking-wide">
-                      TOTAL POR SABOR
-                    </div>
-                    <div className="divide-y divide-dotted divide-slate-300">
-                      {bakerProductionData.flavorTotals.map(item => (
-                        <div
-                          key={item.flavor}
-                          className="py-1.5 flex items-baseline justify-between gap-2 text-sm"
-                        >
-                          <span className="font-sans font-semibold text-slate-800">
-                            {item.flavor}
-                          </span>
-                          <span className="font-black tabular-nums text-base text-slate-950">
-                            {item.quantity} <span className="text-xs font-semibold text-slate-500">pzs</span>
-                          </span>
-                        </div>
-                      ))}
-                    </div>
+                  <div className="divide-y divide-dotted divide-slate-300">
+                    {bakerProductionData.flavorTotals.map(item => (
+                      <div
+                        key={item.flavor}
+                        className="py-1.5 flex items-baseline justify-between gap-2 text-sm"
+                      >
+                        <span className="font-sans font-semibold text-slate-800">{item.flavor}</span>
+                        <span className="font-black tabular-nums text-base text-slate-950">
+                          {item.quantity} <span className="text-xs font-semibold text-slate-500">pzs</span>
+                        </span>
+                      </div>
+                    ))}
                   </div>
 
-                  {/* Gran Total */}
-                  <div className="pt-2.5 border-t-2 border-dashed border-slate-400 flex items-baseline justify-between">
-                    <div>
-                      <div className="text-xs font-black">TOTAL A HORNEAR</div>
-                      <div className="font-sans text-[11px] text-slate-500">
-                        {bakerProductionData.totalOrders} {bakerProductionData.totalOrders === 1 ? 'pedido' : 'pedidos'}
-                      </div>
-                    </div>
+                  <div className="pt-2 border-t-2 border-dashed border-slate-400 flex items-baseline justify-between">
+                    <div className="text-xs font-black">TOTAL A HORNEAR</div>
                     <div className="text-2xl font-black tabular-nums text-[#D95D39]">
-                      {bakerProductionData.totalPieces} <span className="text-xs font-bold text-slate-700">pzs</span>
+                      {bakerProductionData.totalPieces}{' '}
+                      <span className="text-xs font-bold text-slate-700">pzs</span>
                     </div>
                   </div>
-
-                  {/* Desglose por horario de horneado */}
-                  {bakerProductionData.slotBreakdown.length > 0 && (
-                    <div className="pt-3 border-t border-dashed border-slate-300 space-y-2">
-                      <div className="text-[11px] font-bold text-slate-500 tracking-wide">
-                        POR HORARIO DE ENTREGA
-                      </div>
-                      <div className="space-y-2">
-                        {bakerProductionData.slotBreakdown.map(slot => (
-                          <div key={slot.hour} className="pb-2 border-b border-dotted border-slate-300 last:border-b-0 last:pb-0">
-                            <div className="flex items-baseline justify-between text-xs font-bold">
-                              <span>
-                                {slot.hourLabel}{' '}
-                                <span className="font-sans font-normal text-slate-500">
-                                  ({slot.ordersCount} {slot.ordersCount === 1 ? 'ped.' : 'peds.'})
-                                </span>
-                              </span>
-                              <span className="tabular-nums font-black text-slate-950">
-                                {slot.totalPieces} pzs
-                              </span>
-                            </div>
-                            <div className="font-sans text-xs text-slate-700 mt-0.5 leading-snug">
-                              {slot.flavors.map(f => `${f.quantity} ${f.flavor}`).join(' · ')}
-                            </div>
-                            {bakerTicketScope === 'todas' && (slot.refugioPieces > 0 || slot.zakiaPieces > 0) && (
-                              <div className="font-sans text-[11px] text-slate-500 mt-0.5 tabular-nums">
-                                El Refugio: {slot.refugioPieces} pzs · Zakia: {slot.zakiaPieces} pzs
-                              </div>
-                            )}
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
                 </>
               )}
             </div>
 
-            {/* Acciones de Impresión y Envío */}
             <div className="flex flex-wrap items-center gap-2">
               <button
                 id="bag-print-baker-ticket-btn"
                 type="button"
                 disabled={bakerProductionData.totalPieces === 0}
                 onClick={() => printBakerBaguetteTicket(bakerProductionData, settings)}
-                className="flex-1 px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:bg-slate-200 disabled:text-slate-400 disabled:cursor-not-allowed text-white text-xs sm:text-sm font-bold flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap"
+                className="flex-1 min-h-[42px] px-4 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:bg-slate-200 disabled:text-slate-400 disabled:cursor-not-allowed text-white text-xs sm:text-sm font-bold flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap"
               >
                 <Printer className="w-4 h-4" />
                 <span>Imprimir Ticket Panaderos</span>
@@ -1687,7 +1683,7 @@ export const BaguetteOrdersManager: React.FC<BaguetteOrdersManagerProps> = ({
                 type="button"
                 disabled={bakerProductionData.totalPieces === 0}
                 onClick={handleCopyBakerTicket}
-                className="px-3 py-2.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 text-xs font-semibold text-slate-700 flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                className="min-h-[42px] px-3 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 text-xs font-semibold text-slate-700 flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
                 title="Copiar resumen en texto"
               >
                 {copiedBakerText ? <Check className="w-4 h-4 text-emerald-600" /> : <Copy className="w-4 h-4" />}
@@ -1698,7 +1694,7 @@ export const BaguetteOrdersManager: React.FC<BaguetteOrdersManagerProps> = ({
                 type="button"
                 disabled={bakerProductionData.totalPieces === 0}
                 onClick={handleWhatsAppBakerTicket}
-                className="px-3 py-2.5 rounded-xl border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 disabled:opacity-40 text-xs font-semibold text-emerald-800 flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                className="min-h-[42px] px-3 rounded-xl border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 disabled:opacity-40 text-xs font-semibold text-emerald-800 flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
                 title="Enviar resumen por WhatsApp a panaderos"
               >
                 <MessageCircle className="w-4 h-4" />
@@ -1706,8 +1702,228 @@ export const BaguetteOrdersManager: React.FC<BaguetteOrdersManagerProps> = ({
               </button>
             </div>
           </div>
-        </aside>
-      </div>
+        </div>
+      </section>
+
+      {/* ===================================================================== */}
+      {/* 4. LISTA DE PEDIDOS DEL DÍA (DEL CENTRO SELECCIONADO)                 */}
+      {/* ===================================================================== */}
+      <section className="bg-white rounded-2xl border border-slate-200 overflow-hidden">
+        <div className="p-4 sm:p-5 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-base sm:text-lg font-bold text-slate-900">
+              Pedidos de {getBranchDisplayName(selectedBranch)}
+            </h2>
+            <p className="text-xs text-slate-500 tabular-nums">
+              {branchDateOrders.length} {branchDateOrders.length === 1 ? 'pedido' : 'pedidos'}
+              <span className="mx-1.5" aria-hidden="true">·</span>
+              {selectedBranch === 'zakia' ? daySummary.zakiaPieces : daySummary.refugioPieces} baguettes en total
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={e => setSearchQuery(e.target.value)}
+                placeholder="Buscar cliente o #..."
+                className="pl-8 pr-3 py-1.5 rounded-lg border border-slate-200 text-xs text-slate-800 w-40 sm:w-48 outline-none focus:border-[#D95D39]"
+              />
+            </div>
+
+            <select
+              value={hourListFilter}
+              onChange={e => setHourListFilter(e.target.value)}
+              className="px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-semibold text-slate-700 bg-white outline-none cursor-pointer"
+              aria-label="Filtrar pedidos por horario"
+            >
+              <option value="todos">Todas las horas</option>
+              {HOURLY_SLOTS.map(h => (
+                <option key={h} value={h}>
+                  {formatHourLabel12(h)}
+                </option>
+              ))}
+            </select>
+
+            <div className="inline-flex items-center p-0.5 bg-slate-100 rounded-lg border border-slate-200 text-[11px]">
+              {(
+                [
+                  { id: 'todos', label: 'Todos' },
+                  { id: 'pendiente', label: 'Pend.' },
+                  { id: 'en_camino', label: 'Listos' },
+                  { id: 'entregado', label: 'Entreg.' }
+                ] as const
+              ).map(tab => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setStatusFilter(tab.id)}
+                  className={`px-2 py-1 rounded-md font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                    statusFilter === tab.id
+                      ? 'bg-white text-slate-900 shadow-2xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        {filteredBranchOrders.length === 0 ? (
+          <div className="p-8 text-center space-y-1">
+            <p className="text-sm font-semibold text-slate-700">
+              {branchDateOrders.length === 0
+                ? `Aún no hay pedidos de baguettes en ${getBranchDisplayName(selectedBranch)} para esta fecha.`
+                : 'Ningún pedido coincide con los filtros seleccionados.'}
+            </p>
+            <p className="text-xs text-slate-500">
+              Registra el primer pedido arriba y se le asignará automáticamente el <strong>Pedido #{nextOrderNumber}</strong>.
+            </p>
+          </div>
+        ) : (
+          <div className="divide-y divide-slate-100">
+            {filteredBranchOrders.map(order => {
+              const orderNum = extractOrderNumber(order);
+              const totalPzs = getOrderTotalPieces(order);
+              const statusLabel =
+                order.deliveryStatus === 'entregado'
+                  ? 'Entregado'
+                  : order.deliveryStatus === 'en_camino'
+                    ? 'Listo'
+                    : 'Pendiente';
+              const statusColor =
+                order.deliveryStatus === 'entregado'
+                  ? 'bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100'
+                  : order.deliveryStatus === 'en_camino'
+                    ? 'bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-100'
+                    : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100';
+
+              return (
+                <div
+                  key={order.id}
+                  className="px-4 py-3 hover:bg-slate-50/70 transition-colors flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                >
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                      <span className="font-mono tabular-nums text-sm font-bold text-[#D95D39]">
+                        Pedido #{orderNum}
+                      </span>
+                      <span className="text-slate-300" aria-hidden="true">·</span>
+                      <span className="text-sm font-bold text-slate-900 truncate">
+                        {order.customerName}
+                      </span>
+                      <span className="text-slate-300" aria-hidden="true">·</span>
+                      <span className="font-mono tabular-nums text-xs font-semibold text-slate-700">
+                        {formatHourLabel12(order.deliveryTime)}
+                      </span>
+                      {order.customerPhone && (
+                        <>
+                          <span className="text-slate-300" aria-hidden="true">·</span>
+                          <span className="font-mono text-xs text-slate-500">
+                            {order.customerPhone}
+                          </span>
+                        </>
+                      )}
+                    </div>
+
+                    <div className="text-xs text-slate-600 tabular-nums">
+                      {(order.items || [])
+                        .filter(it => (Number(it.quantity) || 0) > 0)
+                        .map((it, idx) => (
+                          <span key={`${order.id}_${it.name}_${idx}`}>
+                            {idx > 0 && <span className="mx-1.5 text-slate-300">·</span>}
+                            <strong className="text-slate-900">{it.quantity}</strong> {it.name}
+                          </span>
+                        ))}
+                      <span className="mx-1.5 text-slate-300">—</span>
+                      <strong className="font-mono text-slate-900">{totalPzs} pzs</strong>
+                    </div>
+
+                    {order.notes && (
+                      <p className="text-xs text-slate-500 italic">Nota: {order.notes}</p>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => handleCycleStatus(order)}
+                      className={`px-2.5 py-1.5 rounded-lg border text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${statusColor}`}
+                      title="Cambiar estado (Pendiente → Listo → Entregado)"
+                    >
+                      {statusLabel}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => printCustomerBaguetteTicket(order, settings)}
+                      className="p-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 cursor-pointer"
+                      title={`Imprimir comprobante Pedido #${orderNum}`}
+                      aria-label={`Imprimir comprobante Pedido #${orderNum}`}
+                    >
+                      <Printer className="w-3.5 h-3.5" />
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => handleWhatsAppCustomerTicket(order)}
+                      className="p-2 rounded-lg border border-slate-200 bg-white hover:bg-emerald-50 text-emerald-700 cursor-pointer"
+                      title={`Enviar resumen por WhatsApp a ${order.customerName}`}
+                      aria-label={`Enviar WhatsApp a ${order.customerName}`}
+                    >
+                      <MessageCircle className="w-3.5 h-3.5" />
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => handleStartEdit(order)}
+                      className="p-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 cursor-pointer"
+                      title={`Editar Pedido #${orderNum}`}
+                      aria-label={`Editar Pedido #${orderNum}`}
+                    >
+                      <Edit3 className="w-3.5 h-3.5" />
+                    </button>
+
+                    {confirmDeleteId === order.id ? (
+                      <div className="flex items-center gap-1 bg-rose-50 border border-rose-200 rounded-lg px-2 py-1">
+                        <button
+                          type="button"
+                          onClick={() => handleConfirmDelete(order)}
+                          className="text-xs font-bold text-rose-700 hover:text-rose-900 cursor-pointer"
+                        >
+                          Eliminar
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteId(null)}
+                          className="text-slate-400 hover:text-slate-700 cursor-pointer"
+                          aria-label="Cancelar"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteId(order.id)}
+                        className="p-2 rounded-lg border border-slate-200 bg-white hover:bg-rose-50 text-slate-500 hover:text-rose-700 cursor-pointer"
+                        title={`Eliminar Pedido #${orderNum}`}
+                        aria-label={`Eliminar Pedido #${orderNum}`}
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
     </div>
   );
 };

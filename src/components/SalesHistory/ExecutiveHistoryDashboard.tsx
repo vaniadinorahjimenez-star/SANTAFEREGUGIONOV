@@ -34,6 +34,7 @@ import {
   shiftLocalDate
 } from '../../utils/storage';
 import { CashVarianceQuickPanel } from './CashVarianceQuickPanel';
+import { AverageTicketStatsPanel } from './AverageTicketStatsPanel';
 import {
   extractTicketDate,
   extractOrderDate,
@@ -609,6 +610,9 @@ export const ExecutiveHistoryDashboard: React.FC<ExecutiveHistoryDashboardProps>
 
     const mostradorSales = zakiaSales + refugioSales;
     const mostradorTickets = zakiaTickets + refugioTickets;
+    const mostradorAvgTicket = mostradorTickets > 0 ? mostradorSales / mostradorTickets : 0;
+    const zakiaAvgTicket = zakiaTickets > 0 ? zakiaSales / zakiaTickets : 0;
+    const refugioAvgTicket = refugioTickets > 0 ? refugioSales / refugioTickets : 0;
     const mostradorCash = zakiaCash + refugioCash;
     const mostradorCard = zakiaCard + refugioCard;
     const grandTotal = mostradorSales + repartoSales + vipSales;
@@ -619,13 +623,16 @@ export const ExecutiveHistoryDashboard: React.FC<ExecutiveHistoryDashboardProps>
       grandTotal,
       mostradorSales,
       mostradorTickets,
+      mostradorAvgTicket,
       mostradorCash,
       mostradorCard,
       zakiaSales,
       zakiaTickets,
+      zakiaAvgTicket,
       zakiaPct,
       refugioSales,
       refugioTickets,
+      refugioAvgTicket,
       refugioPct,
       repartoSales,
       simonSales,
@@ -1149,7 +1156,17 @@ export const ExecutiveHistoryDashboard: React.FC<ExecutiveHistoryDashboardProps>
             {/* BLOQUE MOSTRADOR + COMPARATIVA ZAKIA VS EL REFUGIO */}
             <div className="py-3 border-b border-slate-100">
               <div className="flex items-baseline justify-between gap-2">
-                <span className="text-xs font-semibold text-slate-700">Mostrador total</span>
+                <div className="flex items-baseline gap-2 min-w-0">
+                  <span className="text-xs font-semibold text-slate-700">Mostrador total</span>
+                  {periodSummary.mostradorTickets > 0 && (
+                    <span className="text-[11px] text-slate-500 tabular-nums">
+                      · Ticket prom.{' '}
+                      <strong className="text-slate-800 font-semibold">
+                        ${periodSummary.mostradorAvgTicket.toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                      </strong>
+                    </span>
+                  )}
+                </div>
                 <span className="text-lg font-bold text-slate-900 tabular-nums">
                   {formatMoney(periodSummary.mostradorSales)}
                 </span>
@@ -1185,6 +1202,7 @@ export const ExecutiveHistoryDashboard: React.FC<ExecutiveHistoryDashboardProps>
                   </div>
                   <div className="text-[11px] text-slate-500 tabular-nums">
                     {periodSummary.zakiaTickets} tickets
+                    {periodSummary.zakiaTickets > 0 && ` · Prom. ${formatMoney(periodSummary.zakiaAvgTicket)}`}
                   </div>
                 </button>
 
@@ -1203,6 +1221,7 @@ export const ExecutiveHistoryDashboard: React.FC<ExecutiveHistoryDashboardProps>
                   </div>
                   <div className="text-[11px] text-slate-500 tabular-nums">
                     {periodSummary.refugioTickets} tickets
+                    {periodSummary.refugioTickets > 0 && ` · Prom. ${formatMoney(periodSummary.refugioAvgTicket)}`}
                   </div>
                 </button>
               </div>
@@ -1508,7 +1527,20 @@ export const ExecutiveHistoryDashboard: React.FC<ExecutiveHistoryDashboardProps>
         </section>
       </div>
 
-      {/* FILA 3: VISTA RÁPIDA DE FALTANTES Y SOBRANTES EN CAJA (DIARIO + NOMBRE DEL CAJERO) */}
+      {/* FILA 3: ESTADÍSTICAS DEL TICKET PROMEDIO (MOSTRADOR) */}
+      <AverageTicketStatsPanel
+        tickets={mergedTickets}
+        activeDates={activeDates}
+        branchScope={branchScope}
+        periodMode={periodMode}
+        periodLabel={periodLabel}
+        viewYear={viewYear}
+        viewMonthIdx={viewMonthIdx}
+        selectedDate={selectedDate}
+        onSelectDate={handleCalendarDayClick}
+      />
+
+      {/* FILA 4: VISTA RÁPIDA DE FALTANTES Y SOBRANTES EN CAJA (DIARIO + NOMBRE DEL CAJERO) */}
       <CashVarianceQuickPanel
         shiftCuts={mergedShiftCuts}
         branchScope={branchScope}

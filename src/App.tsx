@@ -1073,6 +1073,7 @@ export default function App() {
   const [isStandaloneSociosMode, setIsStandaloneSociosMode] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
     const LOCK_KEY = 'santafe_device_lock_socios';
+    const MOBILE_ADMIN_KEY = 'santafe_mobile_admin_override';
     const params = new URLSearchParams(window.location.search);
 
     const vista = (params.get('vista') || '').toLowerCase();
@@ -1091,11 +1092,13 @@ export default function App() {
       return false;
     }
 
-    // Llave privada de administración para desbloquear SOLO este dispositivo si el dueño probó el link
+    // Llave privada de administración para desbloquear SOLO esta sesión del celular de la jefa
     const exitKey = params.get('salir_socios');
     if (exitKey === '135792' || exitKey === '13579') {
       try {
         localStorage.removeItem(LOCK_KEY);
+        sessionStorage.setItem(MOBILE_ADMIN_KEY, 'true');
+        sessionStorage.setItem('santafe_unlocked_admin', 'true');
       } catch {}
       return false;
     }
@@ -1110,11 +1113,30 @@ export default function App() {
     if (matchedByUrl) {
       try {
         localStorage.setItem(LOCK_KEY, 'true');
+        sessionStorage.removeItem(MOBILE_ADMIN_KEY);
       } catch {}
       return true;
     }
 
-    // Candado persistente: si este celular abrió el link de Socios, no puede salirse borrando ?vista=socios
+    // En cualquier teléfono móvil, mostrar DIRECTO Socios Santa Fe (nunca Mostrador)
+    // salvo que la jefa haya desbloqueado explícitamente esta sesión con su clave de administración.
+    const ua = navigator.userAgent || '';
+    const isPhoneUA = /Android.*Mobile|iPhone|iPod|BlackBerry|IEMobile|Opera Mini/i.test(ua);
+    const isNarrowScreen =
+      typeof window.matchMedia === 'function'
+        ? window.matchMedia('(max-width: 767px)').matches
+        : window.innerWidth <= 767;
+
+    if (isPhoneUA || isNarrowScreen) {
+      try {
+        if (sessionStorage.getItem(MOBILE_ADMIN_KEY) === 'true') {
+          return false;
+        }
+      } catch {}
+      return true;
+    }
+
+    // Candado persistente en otros dispositivos si abrieron el link de Socios
     try {
       return localStorage.getItem(LOCK_KEY) === 'true';
     } catch {
@@ -1152,6 +1174,7 @@ export default function App() {
     try {
       localStorage.removeItem('santafe_device_lock_socios');
       sessionStorage.setItem('santafe_unlocked_admin', 'true');
+      sessionStorage.setItem('santafe_mobile_admin_override', 'true');
     } catch {}
     if (typeof window !== 'undefined') {
       try {
