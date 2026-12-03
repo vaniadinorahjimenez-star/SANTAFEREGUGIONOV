@@ -53,6 +53,7 @@ interface SociosPortalProps {
   onRefresh?: () => void;
   isRefreshing?: boolean;
   standalone?: boolean;
+  onExitStandaloneAdmin?: (targetTab: 'history' | 'pos') => void;
 }
 
 export const SociosPortal: React.FC<SociosPortalProps> = ({
@@ -62,13 +63,20 @@ export const SociosPortal: React.FC<SociosPortalProps> = ({
   driverCustomers = [],
   onRefresh,
   isRefreshing = false,
-  standalone = false
+  standalone = false,
+  onExitStandaloneAdmin
 }) => {
   const [activePortal, setActivePortal] = useState<SocioPortalType | null>(null);
   const [pendingPortal, setPendingPortal] = useState<SocioPortalType | null>(null);
   const [passwordInput, setPasswordInput] = useState<string>('');
   const [showPassword, setShowPassword] = useState<boolean>(false);
   const [passwordError, setPasswordError] = useState<string>('');
+
+  const [showAdminExitModal, setShowAdminExitModal] = useState<boolean>(false);
+  const [adminExitPassword, setAdminExitPassword] = useState<string>('');
+  const [showAdminExitPassword, setShowAdminExitPassword] = useState<boolean>(false);
+  const [adminExitError, setAdminExitError] = useState<string>('');
+  const [adminExitTarget, setAdminExitTarget] = useState<'history' | 'pos'>('history');
 
   const [timeframe, setTimeframe] = useState<SocioTimeframe>('mes');
   const [anchorDate, setAnchorDate] = useState<string>(() => getTodayString());
@@ -612,9 +620,27 @@ export const SociosPortal: React.FC<SociosPortalProps> = ({
             </div>
           </div>
 
-          <p className="text-center text-xs text-[#8C7E74]">
-            Panadería Santa Fe · Acceso privado
-          </p>
+          {standalone && onExitStandaloneAdmin ? (
+            <div className="text-center">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowAdminExitModal(true);
+                  setAdminExitPassword('');
+                  setAdminExitError('');
+                  setShowAdminExitPassword(false);
+                  setAdminExitTarget('history');
+                }}
+                className="text-xs text-[#8C7E74] hover:text-[#3C3028] transition py-2 px-3 rounded-lg"
+              >
+                Panadería Santa Fe · Acceso privado
+              </button>
+            </div>
+          ) : (
+            <p className="text-center text-xs text-[#8C7E74]">
+              Panadería Santa Fe · Acceso privado
+            </p>
+          )}
         </main>
 
         {/* Modal de contraseña privada por socio */}
@@ -713,6 +739,135 @@ export const SociosPortal: React.FC<SociosPortalProps> = ({
                     : pendingPortal === 'mostrador_panaderos'
                     ? 'Socios VIP'
                     : 'Reparto'}
+                </button>
+              </form>
+            </div>
+          </div>
+        )}
+
+        {/* Modal privado de administración para desbloquear solo este celular */}
+        {showAdminExitModal && standalone && onExitStandaloneAdmin && (
+          <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-[2px] flex items-end sm:items-center justify-center p-0 sm:p-4">
+            <div className="w-full sm:max-w-sm bg-white rounded-t-3xl sm:rounded-2xl border border-[#E7DFD3] p-6 pb-8 sm:pb-6 space-y-5">
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <p className="text-xs font-semibold uppercase tracking-[0.12em] text-[#8B6B4F]">
+                    Administración
+                  </p>
+                  <h3 className="text-xl font-bold text-[#1F1814] mt-0.5">
+                    Salir del modo Socios
+                  </h3>
+                  <p className="text-xs text-[#6B5E55] mt-1">
+                    Desbloquea solo este celular sin afectar a los demás socios.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowAdminExitModal(false);
+                    setAdminExitPassword('');
+                    setAdminExitError('');
+                  }}
+                  className="min-h-[44px] min-w-[44px] -mr-2 -mt-1 rounded-xl text-sm font-semibold text-[#6B5E55] hover:bg-[#F5EFE6] flex items-center justify-center"
+                >
+                  Cerrar
+                </button>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setAdminExitTarget('history')}
+                  className={`min-h-[44px] px-3 rounded-xl text-xs font-bold border transition ${
+                    adminExitTarget === 'history'
+                      ? 'bg-[#231914] text-white border-[#231914]'
+                      : 'bg-[#FAF7F2] text-[#3C3028] border-[#D8CBB8] hover:bg-[#F3ECE2]'
+                  }`}
+                >
+                  Historial y Caja
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAdminExitTarget('pos')}
+                  className={`min-h-[44px] px-3 rounded-xl text-xs font-bold border transition ${
+                    adminExitTarget === 'pos'
+                      ? 'bg-[#231914] text-white border-[#231914]'
+                      : 'bg-[#FAF7F2] text-[#3C3028] border-[#D8CBB8] hover:bg-[#F3ECE2]'
+                  }`}
+                >
+                  Mostrador
+                </button>
+              </div>
+
+              <form
+                onSubmit={e => {
+                  e.preventDefault();
+                  const cleaned = adminExitPassword.trim();
+                  if (cleaned === '135792' || cleaned === '13579') {
+                    setShowAdminExitModal(false);
+                    setAdminExitPassword('');
+                    setAdminExitError('');
+                    onExitStandaloneAdmin(adminExitTarget);
+                  } else {
+                    setAdminExitError('Clave de administración incorrecta.');
+                  }
+                }}
+                autoComplete="off"
+                className="space-y-4"
+              >
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="admin-exit-code"
+                    className="block text-sm font-semibold text-[#3C3028]"
+                  >
+                    Clave de Historial y Caja
+                  </label>
+                  <div className="relative">
+                    <input
+                      id="admin-exit-code"
+                      name="admin_exit_code"
+                      type="text"
+                      inputMode="numeric"
+                      value={adminExitPassword}
+                      onChange={e => {
+                        setAdminExitPassword(e.target.value);
+                        if (adminExitError) setAdminExitError('');
+                      }}
+                      autoFocus
+                      autoComplete="off"
+                      autoCorrect="off"
+                      autoCapitalize="none"
+                      spellCheck={false}
+                      data-lpignore="true"
+                      data-1p-ignore="true"
+                      data-bwignore="true"
+                      data-form-type="other"
+                      placeholder="Ingresa clave de administrador"
+                      className={`w-full min-h-[48px] pl-4 pr-12 rounded-xl border border-[#D8CBB8] bg-[#FAF7F2] text-base text-[#1F1814] placeholder:text-[#9A8C82] focus:outline-none focus:border-[#1F1814] focus:bg-white transition ${
+                        showAdminExitPassword ? '' : 'socio-mask-input'
+                      }`}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowAdminExitPassword(v => !v)}
+                      aria-label={showAdminExitPassword ? 'Ocultar clave' : 'Ver clave'}
+                      className="absolute right-1 top-1/2 -translate-y-1/2 min-h-[44px] min-w-[44px] flex items-center justify-center text-[#6B5E55] hover:text-[#1F1814]"
+                    >
+                      {showAdminExitPassword ? <EyeOff className="w-5 h-5" /> : <Eye className="w-5 h-5" />}
+                    </button>
+                  </div>
+                  {adminExitError && (
+                    <p className="text-xs font-semibold text-[#B91C1C] pt-1">
+                      {adminExitError}
+                    </p>
+                  )}
+                </div>
+
+                <button
+                  type="submit"
+                  className="w-full min-h-[48px] rounded-xl font-bold text-base text-white bg-[#231914] hover:bg-[#33251E] active:scale-[0.99] transition"
+                >
+                  {adminExitTarget === 'history' ? 'Entrar a Historial y Caja' : 'Entrar a Mostrador'}
                 </button>
               </form>
             </div>

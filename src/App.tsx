@@ -80,6 +80,7 @@ import { safeSetItem, safeSetJson, loadFromIndexedDB, hydrateBillsWithMedia, sav
 import { Navbar, ActiveTabType } from './components/Navbar';
 import { PosCounter } from './components/PosCounter/PosCounter';
 import { OrdersManager } from './components/Orders/OrdersManager';
+import { BaguetteOrdersManager } from './components/BaguetteOrders/BaguetteOrdersManager';
 import { VipCustomersManager } from './components/VipCustomers/VipCustomersManager';
 import { BakersWorkshop } from './components/Bakers/BakersWorkshop';
 import { ExpensesManager } from './components/Expenses/ExpensesManager';
@@ -142,8 +143,20 @@ export default function App() {
   const [isSyncing, setIsSyncing] = useState<boolean>(false);
   const [pusherToast, setPusherToast] = useState<{ id: number; message: string } | null>(null);
 
-  // Active Navigation Tab
-  const [activeTab, setActiveTab] = useState<ActiveTabType>('pos');
+  // Active Navigation Tab (soporta acceso directo privado del dueño con ?salir_socios=135792&vista=historial)
+  const [activeTab, setActiveTab] = useState<ActiveTabType>(() => {
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search);
+      const exitKey = params.get('salir_socios');
+      const vista = (params.get('vista') || '').toLowerCase();
+      if (exitKey === '135792' || exitKey === '13579') {
+        if (vista === 'historial' || vista === 'history' || vista === 'caja') {
+          return 'history';
+        }
+      }
+    }
+    return 'pos';
+  });
 
   // Active Branch ('refugio' | 'zakia')
   const [activeBranch, setActiveBranch] = useState<BranchId>(() => {
@@ -159,6 +172,16 @@ export default function App() {
     return sessionStorage.getItem('santafe_unlocked_zakia') === 'true';
   });
   const [unlockedAdmin, setUnlockedAdmin] = useState<boolean>(() => {
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search);
+      const exitKey = params.get('salir_socios');
+      if (exitKey === '135792' || exitKey === '13579') {
+        try {
+          sessionStorage.setItem('santafe_unlocked_admin', 'true');
+        } catch {}
+        return true;
+      }
+    }
     return sessionStorage.getItem('santafe_unlocked_admin') === 'true';
   });
   const [unlockedExpenses, setUnlockedExpenses] = useState<boolean>(() => {
@@ -1015,13 +1038,14 @@ export default function App() {
     return tickets.filter(t => (t.branch || 'refugio') === activeBranch);
   }, [tickets, activeBranch]);
 
-  const isStandaloneSociosMode = useMemo(() => {
+  const [isStandaloneSociosMode, setIsStandaloneSociosMode] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
     const LOCK_KEY = 'santafe_device_lock_socios';
     const params = new URLSearchParams(window.location.search);
 
-    // Llave privada de administración para desbloquear un dispositivo si el dueño probó el link
-    if (params.get('salir_socios') === '13579') {
+    // Llave privada de administración para desbloquear SOLO este dispositivo si el dueño probó el link
+    const exitKey = params.get('salir_socios');
+    if (exitKey === '135792' || exitKey === '13579') {
       try {
         localStorage.removeItem(LOCK_KEY);
       } catch {}
@@ -1053,13 +1077,37 @@ export default function App() {
     } catch {
       return false;
     }
+  });
+
+  // Limpia la clave de la barra de direcciones tras desbloquear vía URL privada
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    if (params.has('salir_socios')) {
+      try {
+        window.history.replaceState({}, '', window.location.pathname);
+      } catch {}
+    }
   }, []);
 
   useEffect(() => {
-    if (isStandaloneSociosMode) {
-      document.title = 'Socios Santa Fe';
-    }
+    document.title = isStandaloneSociosMode ? 'Socios Santa Fe' : 'Panadería Santa Fé';
   }, [isStandaloneSociosMode]);
+
+  const handleExitStandaloneAdmin = (targetTab: 'history' | 'pos' = 'history') => {
+    try {
+      localStorage.removeItem('santafe_device_lock_socios');
+      sessionStorage.setItem('santafe_unlocked_admin', 'true');
+    } catch {}
+    if (typeof window !== 'undefined') {
+      try {
+        window.history.replaceState({}, '', window.location.pathname);
+      } catch {}
+    }
+    setUnlockedAdmin(true);
+    setActiveTab(targetTab);
+    setIsStandaloneSociosMode(false);
+  };
 
   if (isStandaloneSociosMode) {
     return (
@@ -1071,6 +1119,7 @@ export default function App() {
         onRefresh={handleManualSync}
         isRefreshing={isSyncing}
         standalone
+        onExitStandaloneAdmin={handleExitStandaloneAdmin}
       />
     );
   }
@@ -1130,6 +1179,17 @@ export default function App() {
             onDeleteTicket={handleDeleteTicket}
             onUpdateCustomer={handleUpdateCustomer}
             onUpdateDriverCustomers={setDriverCustomers}
+            onDeleteOrder={handleDeleteOrder}
+          />
+        )}
+
+        {activeTab === 'baguettes' && (
+          <BaguetteOrdersManager
+            orders={orders}
+            activeBranch={activeBranch}
+            settings={settings}
+            onSaveOrder={handleSaveOrder}
+            onUpdateOrder={handleUpdateOrder}
             onDeleteOrder={handleDeleteOrder}
           />
         )}

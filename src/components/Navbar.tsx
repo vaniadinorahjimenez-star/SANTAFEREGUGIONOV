@@ -30,7 +30,7 @@ import { isQuotaExceeded, SUPABASE_PROJECT_ID } from '../services/firebase';
 import type { PusherStatusInfo } from '../services/pusherService';
 import { SUPABASE_SCHEMA_SQL, type SupabaseStatusInfo } from '../services/supabase';
 
-export type ActiveTabType = 'pos' | 'orders' | 'vip' | 'bakers' | 'analytics' | 'expenses' | 'loyalty' | 'history' | 'admin' | 'socios';
+export type ActiveTabType = 'pos' | 'orders' | 'baguettes' | 'vip' | 'bakers' | 'analytics' | 'expenses' | 'loyalty' | 'history' | 'admin' | 'socios';
 
 interface NavbarProps {
   activeTab: ActiveTabType;
@@ -144,6 +144,14 @@ export const Navbar: React.FC<NavbarProps> = ({
       emoji: '🛵',
       badge: pendingOrdersCount > 0 ? pendingOrdersCount : undefined,
       description: 'Hoja de reparto y tickets de Simón y Osvaldo'
+    },
+    {
+      id: 'baguettes' as ActiveTabType,
+      label: 'Pedidos Baguettes',
+      shortLabel: 'Pedidos Baguettes',
+      icon: ClipboardList,
+      emoji: '🥖',
+      description: 'Agenda por hora (120/hr), sabores y ticket para panaderos'
     },
     {
       id: 'vip' as ActiveTabType,
