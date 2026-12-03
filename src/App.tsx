@@ -175,7 +175,13 @@ export default function App() {
     if (typeof window !== 'undefined') {
       const params = new URLSearchParams(window.location.search);
       const exitKey = params.get('salir_socios');
-      if (exitKey === '135792' || exitKey === '13579') {
+      const claveKey = params.get('clave');
+      if (
+        exitKey === '135792' ||
+        exitKey === '13579' ||
+        claveKey === '135792' ||
+        claveKey === '13579'
+      ) {
         try {
           sessionStorage.setItem('santafe_unlocked_admin', 'true');
         } catch {}
@@ -1038,10 +1044,52 @@ export default function App() {
     return tickets.filter(t => (t.branch || 'refugio') === activeBranch);
   }, [tickets, activeBranch]);
 
+  // Vista rápida exclusiva para la jefa: ?vista=liquidacion (NO bloquea su celular en modo Socios)
+  const [isStandaloneLiquidationMode, setIsStandaloneLiquidationMode] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    const params = new URLSearchParams(window.location.search);
+    const vista = (params.get('vista') || '').toLowerCase();
+    const modo = (params.get('modo') || '').toLowerCase();
+    const hash = (window.location.hash || '').toLowerCase();
+    const pathname = (window.location.pathname || '').toLowerCase().replace(/\/+$/, '');
+    const isLiq =
+      vista === 'liquidacion' ||
+      vista === 'liquidaciones' ||
+      modo === 'liquidacion' ||
+      hash === '#liquidacion' ||
+      pathname === '/liquidacion';
+    if (isLiq) {
+      const clave = params.get('clave');
+      if (clave === '135792' || clave === '13579') {
+        try {
+          localStorage.removeItem('santafe_device_lock_socios');
+          sessionStorage.setItem('santafe_unlocked_admin', 'true');
+        } catch {}
+      }
+    }
+    return isLiq;
+  });
+
   const [isStandaloneSociosMode, setIsStandaloneSociosMode] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
     const LOCK_KEY = 'santafe_device_lock_socios';
     const params = new URLSearchParams(window.location.search);
+
+    const vista = (params.get('vista') || '').toLowerCase();
+    const modo = (params.get('modo') || '').toLowerCase();
+    const hash = (window.location.hash || '').toLowerCase();
+    const pathname = (window.location.pathname || '').toLowerCase().replace(/\/+$/, '');
+
+    // Si abre ?vista=liquidacion, no entrar al candado de Socios
+    if (
+      vista === 'liquidacion' ||
+      vista === 'liquidaciones' ||
+      modo === 'liquidacion' ||
+      hash === '#liquidacion' ||
+      pathname === '/liquidacion'
+    ) {
+      return false;
+    }
 
     // Llave privada de administración para desbloquear SOLO este dispositivo si el dueño probó el link
     const exitKey = params.get('salir_socios');
@@ -1051,11 +1099,6 @@ export default function App() {
       } catch {}
       return false;
     }
-
-    const vista = (params.get('vista') || '').toLowerCase();
-    const modo = (params.get('modo') || '').toLowerCase();
-    const hash = (window.location.hash || '').toLowerCase();
-    const pathname = (window.location.pathname || '').toLowerCase().replace(/\/+$/, '');
 
     const matchedByUrl =
       vista === 'socios' ||
@@ -1079,7 +1122,7 @@ export default function App() {
     }
   });
 
-  // Limpia la clave de la barra de direcciones tras desbloquear vía URL privada
+  // Limpia claves privadas de la barra de direcciones tras desbloquear vía URL
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const params = new URLSearchParams(window.location.search);
@@ -1087,12 +1130,23 @@ export default function App() {
       try {
         window.history.replaceState({}, '', window.location.pathname);
       } catch {}
+    } else if (params.has('clave')) {
+      try {
+        params.delete('clave');
+        const nextQuery = params.toString();
+        const nextUrl = `${window.location.pathname}${nextQuery ? `?${nextQuery}` : ''}`;
+        window.history.replaceState({}, '', nextUrl);
+      } catch {}
     }
   }, []);
 
   useEffect(() => {
-    document.title = isStandaloneSociosMode ? 'Socios Santa Fe' : 'Panadería Santa Fé';
-  }, [isStandaloneSociosMode]);
+    if (isStandaloneLiquidationMode) {
+      document.title = 'Liquidación Reparto · Santa Fe';
+    } else {
+      document.title = isStandaloneSociosMode ? 'Socios Santa Fe' : 'Panadería Santa Fé';
+    }
+  }, [isStandaloneSociosMode, isStandaloneLiquidationMode]);
 
   const handleExitStandaloneAdmin = (targetTab: 'history' | 'pos' = 'history') => {
     try {
@@ -1106,8 +1160,25 @@ export default function App() {
     }
     setUnlockedAdmin(true);
     setActiveTab(targetTab);
+    setIsStandaloneLiquidationMode(false);
     setIsStandaloneSociosMode(false);
   };
+
+  if (isStandaloneLiquidationMode) {
+    return (
+      <SociosPortal
+        tickets={tickets}
+        orders={orders}
+        vipOrders={vipOrders}
+        driverCustomers={driverCustomers}
+        onRefresh={handleManualSync}
+        isRefreshing={isSyncing}
+        standalone
+        initialView="liquidacion"
+        onExitStandaloneAdmin={handleExitStandaloneAdmin}
+      />
+    );
+  }
 
   if (isStandaloneSociosMode) {
     return (

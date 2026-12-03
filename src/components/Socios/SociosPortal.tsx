@@ -17,7 +17,8 @@ import {
   Truck,
   Users,
   BarChart3,
-  Crown
+  Crown,
+  Calendar
 } from 'lucide-react';
 import { BakeryOrder, DriverCustomer, SaleTicket, VipOrder } from '../../types';
 import { getTodayString } from '../../utils/storage';
@@ -44,6 +45,7 @@ import {
   verifyPartnerPassword
 } from './sociosAnalytics';
 import { SocioGoalCard, SocioWelcomeAnimation } from './SocioGoalCard';
+import { DriverLiquidationCalendar } from './DriverLiquidationCalendar';
 
 interface SociosPortalProps {
   tickets: SaleTicket[];
@@ -53,6 +55,7 @@ interface SociosPortalProps {
   onRefresh?: () => void;
   isRefreshing?: boolean;
   standalone?: boolean;
+  initialView?: 'liquidacion';
   onExitStandaloneAdmin?: (targetTab: 'history' | 'pos') => void;
 }
 
@@ -64,6 +67,7 @@ export const SociosPortal: React.FC<SociosPortalProps> = ({
   onRefresh,
   isRefreshing = false,
   standalone = false,
+  initialView,
   onExitStandaloneAdmin
 }) => {
   const [activePortal, setActivePortal] = useState<SocioPortalType | null>(null);
@@ -71,6 +75,27 @@ export const SociosPortal: React.FC<SociosPortalProps> = ({
   const [passwordInput, setPasswordInput] = useState<string>('');
   const [showPassword, setShowPassword] = useState<boolean>(false);
   const [passwordError, setPasswordError] = useState<string>('');
+
+  // Vista rápida exclusiva de Jefa: Liquidación diaria de reparto en calendario (sin comisiones)
+  const [activeLiquidationView, setActiveLiquidationView] = useState<boolean>(() => {
+    if (initialView !== 'liquidacion') return false;
+    try {
+      return sessionStorage.getItem('santafe_unlocked_admin') === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const [showLiquidationPasswordModal, setShowLiquidationPasswordModal] = useState<boolean>(() => {
+    if (initialView !== 'liquidacion') return false;
+    try {
+      return sessionStorage.getItem('santafe_unlocked_admin') !== 'true';
+    } catch {
+      return true;
+    }
+  });
+  const [liquidationPassword, setLiquidationPassword] = useState<string>('');
+  const [showLiquidationPassword, setShowLiquidationPassword] = useState<boolean>(false);
+  const [liquidationPasswordError, setLiquidationPasswordError] = useState<string>('');
 
   const [showAdminExitModal, setShowAdminExitModal] = useState<boolean>(false);
   const [adminExitPassword, setAdminExitPassword] = useState<string>('');
@@ -441,8 +466,138 @@ export const SociosPortal: React.FC<SociosPortalProps> = ({
     return 'Reparto';
   };
 
+  const handleOpenLiquidationView = () => {
+    let isAdminUnlocked = false;
+    try {
+      isAdminUnlocked = sessionStorage.getItem('santafe_unlocked_admin') === 'true';
+    } catch {}
+    if (isAdminUnlocked) {
+      setActiveLiquidationView(true);
+      setShowLiquidationPasswordModal(false);
+    } else {
+      setLiquidationPassword('');
+      setLiquidationPasswordError('');
+      setShowLiquidationPassword(false);
+      setShowLiquidationPasswordModal(true);
+    }
+  };
+
+  const handleSubmitLiquidationPassword = (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleaned = liquidationPassword.trim();
+    if (cleaned === '135792' || cleaned === '13579') {
+      try {
+        sessionStorage.setItem('santafe_unlocked_admin', 'true');
+        localStorage.removeItem('santafe_device_lock_socios');
+      } catch {}
+      setShowLiquidationPasswordModal(false);
+      setLiquidationPassword('');
+      setLiquidationPasswordError('');
+      setActiveLiquidationView(true);
+    } else {
+      setLiquidationPasswordError('Clave de dirección incorrecta.');
+    }
+  };
+
   // =========================================================================
-  // PANTALLA 1: PORTADA "SOCIOS SANTA FE" (3 ÁREAS CON ACCESO PRIVADO)
+  // VISTA RÁPIDA DE JEFA: CALENDARIO DE LIQUIDACIÓN DIARIA DE REPARTO
+  // =========================================================================
+  if (activeLiquidationView) {
+    return (
+      <DriverLiquidationCalendar
+        tickets={mergedTickets}
+        orders={mergedOrders}
+        driverCustomers={mergedDriverCustomers}
+        cloudDailyDeliveries={cloudDataset?.dailyDeliveries}
+        onRefresh={() => {
+          loadCloudDataset().catch(() => {});
+          onRefresh?.();
+        }}
+        isRefreshing={isRefreshing || isLoadingCloud}
+        standalone={standalone}
+        onBack={() => setActiveLiquidationView(false)}
+        onOpenFullApp={standalone && onExitStandaloneAdmin ? () => onExitStandaloneAdmin('history') : undefined}
+      />
+    );
+  }
+
+  // Si abrió el link directo ?vista=liquidacion pero aún no ingresa clave admin, mostrar acceso limpio sin exponer menú de socios
+  if (initialView === 'liquidacion' && showLiquidationPasswordModal) {
+    return (
+      <div className="min-h-screen bg-[#FAF7F2] text-[#1F1814] flex flex-col items-center justify-center p-4">
+        <div className="w-full max-w-sm bg-white rounded-2xl border border-[#E7DFD3] p-6 space-y-5">
+          <div>
+            <p className="text-xs font-semibold text-[#8B6B4F]">
+              Panadería Santa Fe · Solo Dirección
+            </p>
+            <h1 className="text-xl font-bold text-[#1F1814] mt-1">
+              Liquidación Reparto
+            </h1>
+            <p className="text-xs text-[#6B5E55] mt-1">
+              Ingresa tu clave de administración para ver el calendario diario de liquidación.
+            </p>
+          </div>
+
+          <form onSubmit={handleSubmitLiquidationPassword} autoComplete="off" className="space-y-4">
+            <div className="space-y-1.5">
+              <label htmlFor="direct-liq-code" className="block text-sm font-semibold text-[#3C3028]">
+                Clave de administración
+              </label>
+              <div className="relative">
+                <input
+                  id="direct-liq-code"
+                  name="direct_liq_code"
+                  type="text"
+                  inputMode="numeric"
+                  value={liquidationPassword}
+                  onChange={e => {
+                    setLiquidationPassword(e.target.value);
+                    if (liquidationPasswordError) setLiquidationPasswordError('');
+                  }}
+                  autoFocus
+                  autoComplete="off"
+                  autoCorrect="off"
+                  autoCapitalize="none"
+                  spellCheck={false}
+                  data-lpignore="true"
+                  data-1p-ignore="true"
+                  data-bwignore="true"
+                  data-form-type="other"
+                  placeholder="Ingresa tu clave"
+                  className={`w-full min-h-[48px] pl-4 pr-12 rounded-xl border border-[#D8CBB8] bg-[#FAF7F2] text-base text-[#1F1814] placeholder:text-[#9A8C82] focus:outline-none focus:border-[#1F1814] focus:bg-white transition ${
+                    showLiquidationPassword ? '' : 'socio-mask-input'
+                  }`}
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowLiquidationPassword(v => !v)}
+                  aria-label={showLiquidationPassword ? 'Ocultar clave' : 'Ver clave'}
+                  className="absolute right-1 top-1/2 -translate-y-1/2 min-h-[44px] min-w-[44px] flex items-center justify-center text-[#6B5E55] hover:text-[#1F1814]"
+                >
+                  {showLiquidationPassword ? <EyeOff className="w-5 h-5" /> : <Eye className="w-5 h-5" />}
+                </button>
+              </div>
+              {liquidationPasswordError && (
+                <p className="text-xs font-semibold text-[#B91C1C] pt-1">
+                  {liquidationPasswordError}
+                </p>
+              )}
+            </div>
+
+            <button
+              type="submit"
+              className="w-full min-h-[48px] rounded-xl font-bold text-base text-white bg-[#1F1814] hover:bg-[#33261F] active:scale-[0.99] transition"
+            >
+              Entrar a Liquidación
+            </button>
+          </form>
+        </div>
+      </div>
+    );
+  }
+
+  // =========================================================================
+  // PANTALLA 1: PORTADA "SOCIOS SANTA FE" (ÁREAS CON ACCESO PRIVADO)
   // =========================================================================
   if (!activePortal) {
     return (
@@ -617,6 +772,38 @@ export const SociosPortal: React.FC<SociosPortalProps> = ({
                   </div>
                 </div>
               </button>
+
+              {/* Acceso privado Dirección: Calendario rápido de liquidación de reparto (sin comisiones) */}
+              <div className="pt-2 border-t border-[#E7DFD3]">
+                <button
+                  type="button"
+                  onClick={handleOpenLiquidationView}
+                  className="group w-full text-left rounded-2xl bg-white text-[#1F1814] p-4 sm:p-5 border border-[#DDD0BE] active:scale-[0.99] transition hover:border-[#8B6B4F] hover:bg-[#FCFBF8]"
+                >
+                  <div className="flex items-center justify-between gap-4">
+                    <div className="flex items-center gap-3.5 min-w-0">
+                      <div className="w-11 h-11 rounded-xl bg-[#F3ECE1] flex items-center justify-center shrink-0 text-[#4A3B31] group-hover:bg-[#EAE0D0] transition">
+                        <Calendar className="w-5 h-5" />
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-xs font-semibold text-[#8B6B4F]">
+                          Solo Dirección · Vista rápida
+                        </p>
+                        <h3 className="text-lg font-bold tracking-tight text-[#1F1814] truncate">
+                          Liquidación Reparto
+                        </h3>
+                        <p className="text-xs text-[#6B5E55] mt-0.5 truncate">
+                          Calendario diario · Cuánto liquidan Osvaldo y Simón
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5 text-[#8B6B4F] shrink-0">
+                      <Lock className="w-4 h-4 opacity-80" />
+                      <ChevronRight className="w-5 h-5 group-hover:translate-x-0.5 transition-transform" />
+                    </div>
+                  </div>
+                </button>
+              </div>
             </div>
           </div>
 
@@ -868,6 +1055,95 @@ export const SociosPortal: React.FC<SociosPortalProps> = ({
                   className="w-full min-h-[48px] rounded-xl font-bold text-base text-white bg-[#231914] hover:bg-[#33251E] active:scale-[0.99] transition"
                 >
                   {adminExitTarget === 'history' ? 'Entrar a Historial y Caja' : 'Entrar a Mostrador'}
+                </button>
+              </form>
+            </div>
+          </div>
+        )}
+
+        {/* Modal de clave de Dirección para abrir Liquidación Reparto desde Socios */}
+        {showLiquidationPasswordModal && (
+          <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-[2px] flex items-end sm:items-center justify-center p-0 sm:p-4">
+            <div className="w-full sm:max-w-sm bg-white rounded-t-3xl sm:rounded-2xl border border-[#E7DFD3] p-6 pb-8 sm:pb-6 space-y-5">
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <p className="text-xs font-semibold text-[#8B6B4F]">
+                    Solo Dirección
+                  </p>
+                  <h3 className="text-xl font-bold text-[#1F1814] mt-0.5">
+                    Liquidación Reparto
+                  </h3>
+                  <p className="text-xs text-[#6B5E55] mt-1">
+                    Vista rápida de cuánto liquidan al día Osvaldo y Simón.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowLiquidationPasswordModal(false);
+                    setLiquidationPassword('');
+                    setLiquidationPasswordError('');
+                  }}
+                  className="min-h-[44px] min-w-[44px] -mr-2 -mt-1 rounded-xl text-sm font-semibold text-[#6B5E55] hover:bg-[#F5EFE6] flex items-center justify-center"
+                >
+                  Cerrar
+                </button>
+              </div>
+
+              <form onSubmit={handleSubmitLiquidationPassword} autoComplete="off" className="space-y-4">
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="liq-access-code"
+                    className="block text-sm font-semibold text-[#3C3028]"
+                  >
+                    Clave de administración
+                  </label>
+                  <div className="relative">
+                    <input
+                      id="liq-access-code"
+                      name="liq_access_code"
+                      type="text"
+                      inputMode="numeric"
+                      value={liquidationPassword}
+                      onChange={e => {
+                        setLiquidationPassword(e.target.value);
+                        if (liquidationPasswordError) setLiquidationPasswordError('');
+                      }}
+                      autoFocus
+                      autoComplete="off"
+                      autoCorrect="off"
+                      autoCapitalize="none"
+                      spellCheck={false}
+                      data-lpignore="true"
+                      data-1p-ignore="true"
+                      data-bwignore="true"
+                      data-form-type="other"
+                      placeholder="Ingresa tu clave de administración"
+                      className={`w-full min-h-[48px] pl-4 pr-12 rounded-xl border border-[#D8CBB8] bg-[#FAF7F2] text-base text-[#1F1814] placeholder:text-[#9A8C82] focus:outline-none focus:border-[#1F1814] focus:bg-white transition ${
+                        showLiquidationPassword ? '' : 'socio-mask-input'
+                      }`}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowLiquidationPassword(v => !v)}
+                      aria-label={showLiquidationPassword ? 'Ocultar clave' : 'Ver clave'}
+                      className="absolute right-1 top-1/2 -translate-y-1/2 min-h-[44px] min-w-[44px] flex items-center justify-center text-[#6B5E55] hover:text-[#1F1814]"
+                    >
+                      {showLiquidationPassword ? <EyeOff className="w-5 h-5" /> : <Eye className="w-5 h-5" />}
+                    </button>
+                  </div>
+                  {liquidationPasswordError && (
+                    <p className="text-xs font-semibold text-[#B91C1C] pt-1">
+                      {liquidationPasswordError}
+                    </p>
+                  )}
+                </div>
+
+                <button
+                  type="submit"
+                  className="w-full min-h-[48px] rounded-xl font-bold text-base text-white bg-[#1F1814] hover:bg-[#33261F] active:scale-[0.99] transition"
+                >
+                  Abrir Calendario de Liquidación
                 </button>
               </form>
             </div>
