@@ -720,17 +720,40 @@ function mercadoPagoDevPlugin(): Plugin {
                 for (const d of (current.dailyDeliveries || [])) {
                   if (d?.date && d?.shift) delMap.set(`${d.date}_${d.shift}`, d);
                 }
+                const mergedDeliveriesForDiff: any[] = [];
                 for (const d of (payload.dailyDeliveries || [])) {
-                  if (d?.date && d?.shift && d?.quantities) {
+                  if (d?.date && d?.shift && (d?.quantities || Array.isArray(d?.deletedClientIds))) {
                     const key = `${d.date}_${d.shift}`;
                     const prev = delMap.get(key);
-                    delMap.set(key, {
+                    const mergedQty: Record<string, any> = { ...(prev?.quantities || {}) };
+                    for (const [clientId, breads] of Object.entries(d.quantities || {})) {
+                      if (breads && typeof breads === 'object') {
+                        mergedQty[clientId] = {
+                          ...(mergedQty[clientId] && typeof mergedQty[clientId] === 'object' ? mergedQty[clientId] : {}),
+                          ...(breads as Record<string, any>)
+                        };
+                      }
+                    }
+                    const deletedClientIds = Array.isArray(d.deletedClientIds) ? d.deletedClientIds.filter(Boolean) : [];
+                    for (const delId of deletedClientIds) {
+                      delete mergedQty[delId];
+                    }
+                    const nextEntry = {
+                      id: d.id || key,
                       date: d.date,
                       shift: d.shift,
-                      quantities: { ...(prev?.quantities || {}), ...d.quantities },
+                      quantities: mergedQty,
                       updatedAt: d.updatedAt || new Date().toISOString()
+                    };
+                    delMap.set(key, nextEntry);
+                    mergedDeliveriesForDiff.push({
+                      ...nextEntry,
+                      ...(deletedClientIds.length > 0 ? { deletedClientIds } : {})
                     });
                   }
+                }
+                if (mergedDeliveriesForDiff.length > 0) {
+                  supabaseDiffPayload.dailyDeliveries = mergedDeliveriesForDiff;
                 }
 
                 // Merge driverSettlements
@@ -756,13 +779,45 @@ function mercadoPagoDevPlugin(): Plugin {
                   }
                 }
 
-                // Merge driverCustomers
+                // Merge driverCustomers (preservando panes agregados como Pan Dulce de Carro Rojo)
                 const dcMap = new Map();
+                const normBreadDev = (s: any) => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+                const mergeItemsDev = (prevItems: any[] = [], incItems: any[] = []) => {
+                  const res: any[] = [];
+                  const idxMap = new Map<string, number>();
+                  for (const it of [...prevItems, ...incItems]) {
+                    if (!it?.breadName) continue;
+                    const k = normBreadDev(it.breadName);
+                    if (!idxMap.has(k)) {
+                      idxMap.set(k, res.length);
+                      res.push({ breadName: it.breadName, unitPrice: Number(it.unitPrice) || 0 });
+                    } else {
+                      const idx = idxMap.get(k)!;
+                      if (Number(it.unitPrice) > 0) {
+                        res[idx] = { ...res[idx], unitPrice: Number(it.unitPrice) };
+                      }
+                    }
+                  }
+                  return res;
+                };
                 for (const c of (current.driverCustomers || [])) {
                   if (c?.id && !delDcSet.has(c.id)) dcMap.set(c.id, c);
                 }
                 for (const c of (payload.driverCustomers || [])) {
-                  if (c?.id && !delDcSet.has(c.id)) dcMap.set(c.id, { ...(dcMap.get(c.id) || {}), ...c });
+                  if (!c?.id || delDcSet.has(c.id)) continue;
+                  const prev = dcMap.get(c.id);
+                  if (!prev) {
+                    dcMap.set(c.id, c);
+                  } else {
+                    const prevTs = prev.updatedAt ? new Date(prev.updatedAt).getTime() : 0;
+                    const incTs = c.updatedAt ? new Date(c.updatedAt).getTime() : 0;
+                    const items = incTs > prevTs && Array.isArray(c.items) && c.items.length > 0
+                      ? c.items
+                      : (prevTs > incTs && Array.isArray(prev.items) && prev.items.length > 0
+                        ? prev.items
+                        : mergeItemsDev(prev.items, c.items));
+                    dcMap.set(c.id, { ...prev, ...c, items });
+                  }
                 }
 
                 (global as any).__santafe_store = {

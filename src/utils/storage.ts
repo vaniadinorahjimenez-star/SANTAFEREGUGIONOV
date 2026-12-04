@@ -467,6 +467,7 @@ export const DEFAULT_DRIVER_CUSTOMERS: DriverCustomer[] = [
     customerType: 'reparto',
     items: [
       { breadName: 'Telera', unitPrice: 7.50 },
+      { breadName: 'Pan Dulce', unitPrice: 8.50 },
       { breadName: 'Rosca', unitPrice: 45.00 }
     ]
   },
@@ -1336,40 +1337,134 @@ export function saveDrivers(drivers: Driver[]): void {
 
 export const DAILY_DELIVERY_PREFIX = 'santafe_daily_delivery_';
 export const DELETED_DELIVERIES_KEY = 'santafe_deleted_deliveries_v1';
+export const DRIVER_CUSTOMER_ALIASES_KEY = 'santafe_driver_customer_aliases_v1';
 
-export function getDeletedDeliveryKeys(): Set<string> {
+export function getDriverCustomerAliasMap(): Record<string, string> {
+  try {
+    const raw = safeGetItem(DRIVER_CUSTOMER_ALIASES_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return parsed as Record<string, string>;
+      }
+    }
+  } catch {}
+  return {};
+}
+
+export function saveDriverCustomerAliasMap(aliases: Record<string, string>): void {
+  try {
+    const current = getDriverCustomerAliasMap();
+    const merged: Record<string, string> = { ...current };
+    for (const [oldId, canonId] of Object.entries(aliases || {})) {
+      if (oldId && canonId && oldId !== canonId) {
+        merged[oldId] = canonId;
+      }
+    }
+    // Resolver cadenas transitivas (A -> B -> C => A -> C)
+    for (const key of Object.keys(merged)) {
+      let target = merged[key];
+      let guard = 0;
+      while (merged[target] && merged[target] !== target && guard < 10) {
+        target = merged[target];
+        guard++;
+      }
+      merged[key] = target;
+    }
+    safeSetItem(DRIVER_CUSTOMER_ALIASES_KEY, JSON.stringify(merged));
+  } catch {}
+}
+
+export function getAliasesForCanonicalDriverCustomer(canonicalId: string): string[] {
+  const map = getDriverCustomerAliasMap();
+  const list: string[] = [];
+  for (const [oldId, targetId] of Object.entries(map)) {
+    if (targetId === canonicalId && oldId !== canonicalId) {
+      list.push(oldId);
+    }
+  }
+  return list;
+}
+
+export function resolveDeliveryClientKeyAlias(
+  rawKey: string,
+  extraAliases?: Record<string, string>
+): string {
+  if (!rawKey) return rawKey;
+  const aliases = extraAliases ? { ...getDriverCustomerAliasMap(), ...extraAliases } : getDriverCustomerAliasMap();
+  const runIdx = rawKey.indexOf('__run_');
+  const baseId = runIdx >= 0 ? rawKey.slice(0, runIdx) : rawKey;
+  const suffix = runIdx >= 0 ? rawKey.slice(runIdx) : '';
+  const mappedBase = aliases[baseId] || baseId;
+  return `${mappedBase}${suffix}`;
+}
+
+export function getDeletedDeliveryMap(): Record<string, number> {
   try {
     const raw = safeGetItem(DELETED_DELIVERIES_KEY);
     if (raw) {
       const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed)) return new Set(parsed);
+      if (Array.isArray(parsed)) {
+        const fallbackTs = Date.now() - 60_000;
+        const obj: Record<string, number> = {};
+        parsed.forEach(k => {
+          if (typeof k === 'string' && k) obj[k] = fallbackTs;
+        });
+        return obj;
+      }
+      if (parsed && typeof parsed === 'object') {
+        const obj: Record<string, number> = {};
+        for (const [k, v] of Object.entries(parsed)) {
+          if (k) obj[k] = typeof v === 'number' && !isNaN(v) ? v : Date.now() - 60_000;
+        }
+        return obj;
+      }
     }
   } catch {}
-  return new Set();
+  return {};
+}
+
+export function getDeletedDeliveryKeys(): Set<string> {
+  return new Set(Object.keys(getDeletedDeliveryMap()));
 }
 
 export function markDeliveryAsDeleted(dateStr: string, shift: 'madrugada' | 'manana' | 'tarde', clientId: string): void {
   try {
-    const set = getDeletedDeliveryKeys();
-    set.add(`${dateStr}_${shift}_${clientId}`);
-    safeSetItem(DELETED_DELIVERIES_KEY, JSON.stringify(Array.from(set)));
+    const map = getDeletedDeliveryMap();
+    const now = Date.now();
+    map[`${dateStr}_${shift}_${clientId}`] = now;
+    const canonicalKey = resolveDeliveryClientKeyAlias(clientId);
+    if (canonicalKey !== clientId) {
+      map[`${dateStr}_${shift}_${canonicalKey}`] = now;
+    }
+    safeSetItem(DELETED_DELIVERIES_KEY, JSON.stringify(map));
   } catch {}
 }
 
 export function unmarkDeliveryAsDeleted(dateStr: string, shift: 'madrugada' | 'manana' | 'tarde', clientId: string): void {
   try {
-    const set = getDeletedDeliveryKeys();
+    const map = getDeletedDeliveryMap();
     const key = `${dateStr}_${shift}_${clientId}`;
-    if (set.has(key)) {
-      set.delete(key);
-      safeSetItem(DELETED_DELIVERIES_KEY, JSON.stringify(Array.from(set)));
+    const canonicalKey = `${dateStr}_${shift}_${resolveDeliveryClientKeyAlias(clientId)}`;
+    let changed = false;
+    if (key in map) {
+      delete map[key];
+      changed = true;
+    }
+    if (canonicalKey in map) {
+      delete map[canonicalKey];
+      changed = true;
+    }
+    if (changed) {
+      safeSetItem(DELETED_DELIVERIES_KEY, JSON.stringify(map));
     }
   } catch {}
 }
 
 export function isDeliveryMarkedDeleted(dateStr: string, shift: 'madrugada' | 'manana' | 'tarde', clientId: string): boolean {
-  const set = getDeletedDeliveryKeys();
-  return set.has(`${dateStr}_${shift}_${clientId}`);
+  const map = getDeletedDeliveryMap();
+  const canonicalKey = resolveDeliveryClientKeyAlias(clientId);
+  return `${dateStr}_${shift}_${clientId}` in map || `${dateStr}_${shift}_${canonicalKey}` in map;
 }
 
 export function getDailyDeliverySheet(
@@ -1377,26 +1472,35 @@ export function getDailyDeliverySheet(
   shift: 'madrugada' | 'manana' | 'tarde' = 'manana'
 ): Record<string, { [breadName: string]: number }> {
   try {
-    const key = shift === 'tarde' 
-      ? `${DAILY_DELIVERY_PREFIX}${dateStr}_tarde` 
+    const key = shift === 'tarde'
+      ? `${DAILY_DELIVERY_PREFIX}${dateStr}_tarde`
       : shift === 'madrugada'
       ? `${DAILY_DELIVERY_PREFIX}${dateStr}_madrugada`
       : `${DAILY_DELIVERY_PREFIX}${dateStr}`;
     const raw = localStorage.getItem(key);
     if (raw) {
       const parsed = JSON.parse(raw) as Record<string, { [breadName: string]: number }>;
-      const deletedSet = getDeletedDeliveryKeys();
+      const deletedMap = getDeletedDeliveryMap();
       const filtered: Record<string, { [breadName: string]: number }> = {};
-      for (const [clientId, breads] of Object.entries(parsed || {})) {
-        const hasActiveBreads = Object.values(breads || {}).some(q => Number(q) > 0);
-        if (deletedSet.has(`${dateStr}_${shift}_${clientId}`)) {
-          if (!hasActiveBreads) {
-            continue; // Ignorar clientes sin piezas marcados como eliminados
-          }
-          // Si tiene piezas cargadas en la base de datos, limpiar la lápida
-          unmarkDeliveryAsDeleted(dateStr, shift, clientId);
+      for (const [rawClientId, breads] of Object.entries(parsed || {})) {
+        const clientId = resolveDeliveryClientKeyAlias(rawClientId);
+        // Respetar estrictamente las eliminaciones locales (nunca revivir clientes borrados)
+        if (
+          `${dateStr}_${shift}_${rawClientId}` in deletedMap ||
+          `${dateStr}_${shift}_${clientId}` in deletedMap
+        ) {
+          continue;
         }
-        filtered[clientId] = breads;
+        if (!filtered[clientId]) {
+          filtered[clientId] = { ...(breads || {}) };
+        } else {
+          for (const [bName, q] of Object.entries(breads || {})) {
+            const numQ = Number(q) || 0;
+            if (numQ > 0) {
+              filtered[clientId][bName] = Math.max(Number(filtered[clientId][bName] || 0), numQ);
+            }
+          }
+        }
       }
       return filtered;
     }
@@ -1410,27 +1514,51 @@ export function mergeDailyDeliverySheets(
   local: Record<string, { [breadName: string]: number }>,
   remote: Record<string, { [breadName: string]: number }>,
   dateStr?: string,
-  shift?: 'madrugada' | 'manana' | 'tarde'
+  shift?: 'madrugada' | 'manana' | 'tarde',
+  remoteUpdatedAt?: string
 ): Record<string, { [breadName: string]: number }> {
-  const deletedSet = getDeletedDeliveryKeys();
+  const deletedMap = getDeletedDeliveryMap();
+  const remoteTs = remoteUpdatedAt ? new Date(remoteUpdatedAt).getTime() : 0;
   const merged: Record<string, { [breadName: string]: number }> = {};
 
-  for (const [clientId, breads] of Object.entries(local || {})) {
-    const hasActiveBreads = Object.values(breads || {}).some(q => Number(q) > 0);
-    if (dateStr && shift && deletedSet.has(`${dateStr}_${shift}_${clientId}`) && !hasActiveBreads) continue;
-    merged[clientId] = { ...breads };
-  }
-
-  for (const [clientId, breads] of Object.entries(remote || {})) {
-    const hasActiveBreads = Object.values(breads || {}).some(q => Number(q) > 0);
-    if (dateStr && shift && deletedSet.has(`${dateStr}_${shift}_${clientId}`)) {
-      if (!hasActiveBreads) continue;
-      unmarkDeliveryAsDeleted(dateStr, shift, clientId);
+  for (const [rawClientId, breads] of Object.entries(local || {})) {
+    const clientId = resolveDeliveryClientKeyAlias(rawClientId);
+    if (
+      dateStr &&
+      shift &&
+      (`${dateStr}_${shift}_${rawClientId}` in deletedMap || `${dateStr}_${shift}_${clientId}` in deletedMap)
+    ) {
+      continue;
     }
     if (!merged[clientId]) {
-      merged[clientId] = { ...breads };
+      merged[clientId] = { ...(breads || {}) };
     } else {
-      merged[clientId] = { ...merged[clientId], ...breads };
+      merged[clientId] = { ...merged[clientId], ...(breads || {}) };
+    }
+  }
+
+  for (const [rawClientId, breads] of Object.entries(remote || {})) {
+    const clientId = resolveDeliveryClientKeyAlias(rawClientId);
+    const hasActiveBreads = Object.values(breads || {}).some(q => Number(q) > 0);
+    if (dateStr && shift) {
+      const delTs = Math.max(
+        deletedMap[`${dateStr}_${shift}_${rawClientId}`] || 0,
+        deletedMap[`${dateStr}_${shift}_${clientId}`] || 0
+      );
+      if (delTs > 0) {
+        // Solo permitir que un snapshot remoto reviva un pedido borrado si fue editado DESPUÉS del borrado (> 5s)
+        if (!hasActiveBreads || !remoteTs || remoteTs <= delTs + 5000) {
+          continue;
+        }
+        unmarkDeliveryAsDeleted(dateStr, shift, rawClientId);
+        unmarkDeliveryAsDeleted(dateStr, shift, clientId);
+      }
+    }
+    if (!hasActiveBreads && !merged[clientId]) continue;
+    if (!merged[clientId]) {
+      merged[clientId] = { ...(breads || {}) };
+    } else {
+      merged[clientId] = { ...merged[clientId], ...(breads || {}) };
     }
   }
   return merged;
@@ -1642,7 +1770,7 @@ export function getNormalizedDriverCustomerItems(c: DriverCustomer): DeliveryCli
         { breadName: 'Dulce', unitPrice: 8.50 }
       ];
 
-  const lowerName = (c.name || '').toLowerCase();
+  const lowerName = normalizeDeliveryBreadKey(c.name || '');
   const isCampoGolf = c.id === 'dc_osv_campogolf' || lowerName.includes('campo de golf');
   if (isCampoGolf && !base.some(it => (it.breadName || '').toLowerCase().includes('bolillo'))) {
     base.push({ breadName: 'Bolillo', unitPrice: 0.00 });
@@ -1656,6 +1784,21 @@ export function getNormalizedDriverCustomerItems(c: DriverCustomer): DeliveryCli
     base.push({ breadName: 'Mil hojas', unitPrice: 22.00 });
   }
 
+  // Proteger Pan Dulce para Tortas el carro rojo (evita que sincronizaciones antiguas lo borren)
+  const isCarroRojo = c.id === 'dc_osv_carrorojo' || lowerName.includes('carro rojo');
+  if (
+    isCarroRojo &&
+    !base.some(it => getDeliveryBreadCategory(it.breadName) === 'dulce_trad' || normalizeDeliveryBreadKey(it.breadName).includes('dulce'))
+  ) {
+    const roscaIdx = base.findIndex(it => normalizeDeliveryBreadKey(it.breadName).includes('rosca'));
+    const panDulceItem = { breadName: 'Pan Dulce', unitPrice: 8.50 };
+    if (roscaIdx >= 0) {
+      base.splice(roscaIdx, 0, panDulceItem);
+    } else {
+      base.push(panDulceItem);
+    }
+  }
+
   const isRepartoClient =
     c.driverId === 'osvaldo' ||
     c.driverId === 'simon' ||
@@ -1664,13 +1807,469 @@ export function getNormalizedDriverCustomerItems(c: DriverCustomer): DeliveryCli
     base.push({ breadName: 'Rosca', unitPrice: 45.00 });
   }
 
-  return base;
+  // Deduplicar panes idénticos conservando el precio > 0
+  const deduped: DeliveryClientBreadItem[] = [];
+  const seenKeys = new Map<string, number>();
+  for (const it of base) {
+    const cleanName = (it.breadName || '').trim();
+    if (!cleanName) continue;
+    const normKey = normalizeDeliveryBreadKey(cleanName);
+    const existingIdx = seenKeys.get(normKey);
+    if (existingIdx === undefined) {
+      seenKeys.set(normKey, deduped.length);
+      deduped.push({ breadName: cleanName, unitPrice: Number(it.unitPrice) || 0 });
+    } else if (Number(it.unitPrice) > 0 && Number(deduped[existingIdx].unitPrice) <= 0) {
+      deduped[existingIdx] = { ...deduped[existingIdx], unitPrice: Number(it.unitPrice) };
+    }
+  }
+
+  return deduped;
 }
 
 export function normalizeDriverCustomerItems(c: DriverCustomer): DriverCustomer {
   return {
     ...c,
     items: getNormalizedDriverCustomerItems(c)
+  };
+}
+
+// =========================================================================
+// HOMOLOGACIÓN Y DEDUPLICACIÓN DE CLIENTES DE REPARTO (CERO PÉRDIDA DE DATOS)
+// Nota: Cremeria angeles "1" y Cremeria angeles "2" son clientes DISTINTOS.
+// =========================================================================
+
+const DEFAULT_DRIVER_CUSTOMER_MAP = new Map(DEFAULT_DRIVER_CUSTOMERS.map(c => [c.id, c]));
+const CANONICAL_DRIVER_CUSTOMER_IDS = new Set(DEFAULT_DRIVER_CUSTOMERS.map(c => c.id));
+
+export function normalizeDriverCustomerNameKey(name?: string): string {
+  return String(name || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .replace(/\b(miselanea|micelanea|miscelania|misc)\b/g, 'miscelanea')
+    .replace(/\bcrem\b/g, 'cremeria')
+    .replace(/\babarr\b/g, 'abarrotes')
+    .replace(/\bsan fco\b/g, 'san francisco')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function resolveCanonicalDriverCustomerId(c: { id?: string; name?: string }): string {
+  const id = String(c?.id || '').trim();
+  if (CANONICAL_DRIVER_CUSTOMER_IDS.has(id)) return id;
+
+  const norm = normalizeDriverCustomerNameKey(c?.name);
+  if (!norm) return id;
+
+  // Regla estricta: Cremeria angeles "1" y Cremeria angeles "2" SIEMPRE son distintos
+  if (norm.includes('angeles')) {
+    if (/(?:^|\s)(?:no\s+|num\s+|suc\s+)?1(?:\s|$)/.test(norm)) return 'dc_sim_angeles1';
+    if (/(?:^|\s)(?:no\s+|num\s+|suc\s+)?2(?:\s|$)/.test(norm)) return 'dc_sim_angeles2';
+  }
+
+  // Paola miscelanea / Paola
+  if (
+    norm === 'paola' ||
+    norm === 'paola miscelanea' ||
+    norm === 'miscelanea paola' ||
+    (norm.includes('paola') && norm.includes('miscelanea'))
+  ) {
+    return 'dc_osv_paola';
+  }
+
+  // Miriam pozo
+  if (
+    norm === 'miriam pozo' ||
+    norm === 'pozo miriam' ||
+    norm === 'miriam' ||
+    (norm.includes('miriam') && norm.includes('pozo'))
+  ) {
+    return 'dc_sim_miriam';
+  }
+
+  // Cabrera
+  if (
+    norm === 'cabrera' ||
+    norm === 'abarrotes cabrera' ||
+    norm === 'cremeria cabrera' ||
+    norm === 'miscelanea cabrera' ||
+    norm === 'tienda cabrera'
+  ) {
+    return 'dc_sim_cabrera';
+  }
+
+  // Ana pozo / Ana pozo san francisco
+  if (
+    norm === 'ana pozo' ||
+    norm === 'ana pozo san francisco' ||
+    (norm.includes('ana') && norm.includes('pozo'))
+  ) {
+    return 'dc_sim_anapozo';
+  }
+
+  // Esperanza / Esperanza "el calero"
+  if (
+    norm === 'esperanza' ||
+    norm === 'esperanza el calero' ||
+    norm === 'esperanza calero' ||
+    norm === 'el calero' ||
+    norm === 'calero' ||
+    (norm.includes('esperanza') && norm.includes('calero'))
+  ) {
+    return 'dc_osv_calero';
+  }
+
+  // Tortas el carro rojo
+  if (
+    norm === 'carro rojo' ||
+    norm === 'el carro rojo' ||
+    norm === 'tortas carro rojo' ||
+    norm === 'tortas el carro rojo' ||
+    norm.includes('carro rojo')
+  ) {
+    return 'dc_osv_carrorojo';
+  }
+
+  // Otros clientes base de Simón / Osvaldo / Tienda
+  if (norm === 'san jose' || norm === 'abarrotes san jose' || norm === 'tienda san jose' || norm === 'miscelanea san jose') {
+    return 'dc_sim_sanjose';
+  }
+  if (norm === 'el pollo' || norm === 'pollo' || norm === 'abarrotes el pollo' || norm === 'abarrotes pollo') {
+    return 'dc_sim_pollo';
+  }
+  if (norm === 'aby' || norm === 'cremeria aby' || norm === 'abi' || norm === 'cremeria abi') {
+    return 'dc_sim_aby';
+  }
+  if (norm === 'liz' || norm === 'cremeria liz' || norm === 'lis' || norm === 'cremeria lis') {
+    return 'dc_sim_liz';
+  }
+  if (norm === 'hope wash' || norm === 'hopewash' || norm.includes('hope wash')) {
+    return 'dc_sim_hopewash';
+  }
+  if (norm === 'super rivera' || norm === 'rivera') {
+    return 'dc_sim_superrivera';
+  }
+  if (norm === 'tavio' || norm === 'tortas tavio') {
+    return 'dc_sim_tavio';
+  }
+  if (norm === 'chopi' || norm === 'chopy' || norm === 'el chopi') {
+    return 'dc_sim_chopi';
+  }
+  if (norm === 'la dra' || norm === 'dra' || norm === 'la doctora' || norm === 'doctora') {
+    return 'dc_sim_ladra';
+  }
+  if (norm === 'zancudo' || norm === 'el zancudo') {
+    return 'dc_osv_zancudo';
+  }
+  if (norm === 'lupita' || norm === 'miscelanea lupita' || norm === 'tienda lupita' || norm === 'abarrotes lupita') {
+    return 'dc_osv_lupita';
+  }
+  if (norm === 'vicky' || norm === 'viky' || norm === 'viki' || norm === 'miscelanea vicky') {
+    return 'dc_osv_vicky';
+  }
+  if (norm.includes('star medica') || norm === 'starmedica') {
+    return 'dc_osv_starmedica';
+  }
+  if (norm.includes('campo de golf') || norm === 'campo golf') {
+    return 'dc_osv_campogolf';
+  }
+  if (norm === 'trascos' || norm === 'tarascos') return 'dc_pk_1';
+  if (norm === 'magda') return 'dc_pk_2';
+  if (norm === 'bollos david' || norm === 'bollo david') return 'dc_pk_3';
+  if (norm === 'deliz') return 'dc_pk_4';
+
+  // Si ya hay un alias guardado previamente para este ID, respetarlo
+  const savedAliases = getDriverCustomerAliasMap();
+  if (id && savedAliases[id]) return savedAliases[id];
+
+  return id;
+}
+
+export function mergeDriverCustomerBreadItems(
+  baseItems: DeliveryClientBreadItem[] = [],
+  extraItems: DeliveryClientBreadItem[] = []
+): DeliveryClientBreadItem[] {
+  const result: DeliveryClientBreadItem[] = [];
+  const normIdx = new Map<string, number>();
+  const catIdx = new Map<string, number>();
+
+  const addOrMerge = (it: DeliveryClientBreadItem) => {
+    const cleanName = (it?.breadName || '').trim();
+    if (!cleanName) return;
+    const price = Number(it.unitPrice) || 0;
+    const norm = normalizeDeliveryBreadKey(cleanName);
+    const cat = getDeliveryBreadCategory(cleanName);
+
+    let idx = normIdx.get(norm);
+    if (idx === undefined && cat) {
+      // Evitar duplicar "Dulce" y "Pan Dulce" en el mismo cliente
+      idx = catIdx.get(cat);
+    }
+
+    if (idx === undefined) {
+      const nextIndex = result.length;
+      result.push({ breadName: cleanName, unitPrice: price });
+      normIdx.set(norm, nextIndex);
+      if (cat) catIdx.set(cat, nextIndex);
+    } else {
+      const prev = result[idx];
+      result[idx] = {
+        breadName: prev.breadName,
+        unitPrice: price > 0 ? price : prev.unitPrice
+      };
+    }
+  };
+
+  for (const it of baseItems || []) addOrMerge(it);
+  for (const it of extraItems || []) addOrMerge(it);
+  return result;
+}
+
+function combineDriverCustomerRecords(
+  prev: DriverCustomer | undefined,
+  incoming: DriverCustomer,
+  canonicalId: string
+): DriverCustomer {
+  const def = DEFAULT_DRIVER_CUSTOMER_MAP.get(canonicalId);
+  if (!prev) {
+    const baseName = def ? def.name : (incoming.name === 'Tarascos' ? 'Trascos' : incoming.name);
+    const initialItems = def
+      ? mergeDriverCustomerBreadItems(
+          Array.isArray(incoming.items) && incoming.items.length > 0 ? incoming.items : def.items || [],
+          def.items || []
+        )
+      : (incoming.items || []);
+    return normalizeDriverCustomerItems({
+      ...(def || {}),
+      ...incoming,
+      id: canonicalId,
+      name: baseName,
+      items: initialItems
+    });
+  }
+
+  const prevTs = prev.updatedAt ? new Date(prev.updatedAt).getTime() : 0;
+  const incTs = incoming.updatedAt ? new Date(incoming.updatedAt).getTime() : 0;
+  const isSameId = prev.id === incoming.id;
+
+  // Si es una edición explícita más reciente del mismo cliente, respetar sus items editados;
+  // si proviene de sincronización sin timestamp o fusión de duplicados, UNIR los panes para nunca perder ninguno (ej. Pan Dulce de Carro Rojo)
+  let combinedItems: DeliveryClientBreadItem[];
+  if (isSameId && incTs > prevTs && Array.isArray(incoming.items) && incoming.items.length > 0) {
+    combinedItems = incoming.items;
+  } else if (isSameId && prevTs > incTs && Array.isArray(prev.items) && prev.items.length > 0) {
+    combinedItems = prev.items;
+  } else {
+    combinedItems = mergeDriverCustomerBreadItems(
+      prev.items || [],
+      incoming.items || []
+    );
+  }
+
+  const chosenDriver =
+    isSameId && incTs > prevTs
+      ? incoming.driverId
+      : (def ? (prev.driverId || def.driverId) : (prev.driverId || incoming.driverId));
+
+  const chosenName = def
+    ? def.name
+    : (isSameId && incTs > prevTs && incoming.name?.trim()
+        ? incoming.name.trim()
+        : (prev.name?.trim().length >= (incoming.name?.trim().length || 0) ? prev.name : incoming.name));
+
+  return normalizeDriverCustomerItems({
+    ...prev,
+    ...incoming,
+    id: canonicalId,
+    name: chosenName === 'Tarascos' ? 'Trascos' : chosenName,
+    driverId: chosenDriver,
+    phone: (incTs >= prevTs ? incoming.phone : prev.phone) || prev.phone || incoming.phone,
+    address: (incTs >= prevTs ? incoming.address : prev.address) || prev.address || incoming.address,
+    notes: (incTs >= prevTs ? incoming.notes : prev.notes) || prev.notes || incoming.notes,
+    items: combinedItems,
+    updatedAt: incTs >= prevTs ? (incoming.updatedAt || prev.updatedAt) : prev.updatedAt
+  });
+}
+
+export function migrateLocalDailyDeliveriesForAliases(
+  aliasMap: Record<string, string>
+): Array<{ date: string; shift: 'madrugada' | 'manana' | 'tarde'; quantities: Record<string, Record<string, number>>; deletedClientIds: string[] }> {
+  const entries = Object.entries(aliasMap || {}).filter(([o, c]) => o && c && o !== c);
+  if (entries.length === 0) return [];
+  const migratedSheets: Array<{
+    date: string;
+    shift: 'madrugada' | 'manana' | 'tarde';
+    quantities: Record<string, Record<string, number>>;
+    deletedClientIds: string[];
+  }> = [];
+
+  try {
+    const deliveryKeys: string[] = [];
+    const runMetaKeys: string[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (!k) continue;
+      if (k.startsWith(DAILY_DELIVERY_PREFIX)) deliveryKeys.push(k);
+      else if (k.startsWith(DELIVERY_RUN_META_PREFIX)) runMetaKeys.push(k);
+    }
+
+    for (const storageKey of deliveryKeys) {
+      const raw = localStorage.getItem(storageKey);
+      if (!raw) continue;
+      let parsed: Record<string, Record<string, number>>;
+      try {
+        parsed = JSON.parse(raw);
+      } catch {
+        continue;
+      }
+      if (!parsed || typeof parsed !== 'object') continue;
+
+      let sheetChanged = false;
+      const nextSheet: Record<string, Record<string, number>> = {};
+      const removedOldKeys: string[] = [];
+
+      // Primero copiar claves que ya son canónicas
+      for (const [k, breads] of Object.entries(parsed)) {
+        const mappedKey = resolveDeliveryClientKeyAlias(k, aliasMap);
+        if (mappedKey === k) {
+          nextSheet[k] = { ...(breads || {}) };
+        }
+      }
+
+      // Luego migrar claves antiguas sin perder piezas
+      for (const [k, breads] of Object.entries(parsed)) {
+        const mappedKey = resolveDeliveryClientKeyAlias(k, aliasMap);
+        if (mappedKey === k) continue;
+        sheetChanged = true;
+        removedOldKeys.push(k);
+
+        const activeEntries = Object.entries(breads || {}).filter(([, q]) => Number(q) > 0);
+        if (activeEntries.length === 0) continue;
+
+        if (!nextSheet[mappedKey] || !Object.values(nextSheet[mappedKey]).some(q => Number(q) > 0)) {
+          nextSheet[mappedKey] = { ...(breads || {}) };
+        } else {
+          // Si el cliente canónico ya tenía piezas ese mismo día/turno, fusionar panes sin solapamiento
+          // y si hay mismo pan con piezas en ambos, sumar para conservar el total exacto sin pérdida
+          const mergedBreads = { ...nextSheet[mappedKey] };
+          for (const [bName, qty] of activeEntries) {
+            mergedBreads[bName] = (Number(mergedBreads[bName]) || 0) + Number(qty);
+          }
+          nextSheet[mappedKey] = mergedBreads;
+        }
+      }
+
+      if (sheetChanged) {
+        safeSetItem(storageKey, JSON.stringify(nextSheet));
+        const suffix = storageKey.slice(DAILY_DELIVERY_PREFIX.length);
+        let date = suffix;
+        let shift: 'madrugada' | 'manana' | 'tarde' = 'manana';
+        if (suffix.endsWith('_tarde')) {
+          date = suffix.slice(0, -'_tarde'.length);
+          shift = 'tarde';
+        } else if (suffix.endsWith('_madrugada')) {
+          date = suffix.slice(0, -'_madrugada'.length);
+          shift = 'madrugada';
+        }
+        migratedSheets.push({
+          date,
+          shift,
+          quantities: nextSheet,
+          deletedClientIds: removedOldKeys
+        });
+      }
+    }
+
+    for (const metaKey of runMetaKeys) {
+      const raw = localStorage.getItem(metaKey);
+      if (!raw) continue;
+      let parsed: Record<string, DeliveryRunMetadata>;
+      try {
+        parsed = JSON.parse(raw);
+      } catch {
+        continue;
+      }
+      if (!parsed || typeof parsed !== 'object') continue;
+      let metaChanged = false;
+      const nextMeta: Record<string, DeliveryRunMetadata> = {};
+      for (const [k, meta] of Object.entries(parsed)) {
+        const mappedKey = resolveDeliveryClientKeyAlias(k, aliasMap);
+        const mappedClientId = aliasMap[meta?.clientId] || meta?.clientId;
+        if (mappedKey !== k || mappedClientId !== meta?.clientId) {
+          metaChanged = true;
+        }
+        if (!nextMeta[mappedKey]) {
+          nextMeta[mappedKey] = {
+            ...meta,
+            key: mappedKey,
+            clientId: mappedClientId
+          };
+        }
+      }
+      if (metaChanged) {
+        safeSetItem(metaKey, JSON.stringify(nextMeta));
+      }
+    }
+  } catch (e) {
+    console.warn('Error migrando hojas de reparto por alias:', e);
+  }
+
+  return migratedSheets;
+}
+
+export function homologateDriverCustomers(
+  customers: DriverCustomer[]
+): {
+  customers: DriverCustomer[];
+  removedIds: string[];
+  aliasMap: Record<string, string>;
+} {
+  const deleted = getDeletedDriverCustomerIds();
+  const byId = new Map<string, DriverCustomer>();
+  const customNameToCanonId = new Map<string, string>();
+  const aliasMap: Record<string, string> = {};
+  const removedIds = new Set<string>();
+
+  for (const raw of customers || []) {
+    if (!raw || !raw.id) continue;
+    const preCanonId = resolveCanonicalDriverCustomerId(raw);
+    // Si el ID canónico fue borrado explícitamente, saltar
+    if (deleted.has(preCanonId)) continue;
+    // Si el ID original era un duplicado ya borrado, aún así migrar sus datos si no existe el canónico? No, ignorar los borrados salvo si es nuevo
+    if (deleted.has(raw.id) && preCanonId === raw.id) continue;
+
+    let finalId = preCanonId;
+    if (!CANONICAL_DRIVER_CUSTOMER_IDS.has(preCanonId)) {
+      const normName = normalizeDriverCustomerNameKey(raw.name);
+      if (normName) {
+        const existingCanonForName = customNameToCanonId.get(normName);
+        if (existingCanonForName) {
+          finalId = existingCanonForName;
+        } else {
+          customNameToCanonId.set(normName, preCanonId);
+        }
+      }
+    }
+
+    if (raw.id !== finalId) {
+      aliasMap[raw.id] = finalId;
+      removedIds.add(raw.id);
+    }
+
+    const merged = combineDriverCustomerRecords(byId.get(finalId), raw, finalId);
+    byId.set(finalId, merged);
+  }
+
+  if (Object.keys(aliasMap).length > 0) {
+    saveDriverCustomerAliasMap(aliasMap);
+    removedIds.forEach(id => markDriverCustomerAsDeleted(id));
+  }
+
+  return {
+    customers: Array.from(byId.values()),
+    removedIds: Array.from(removedIds),
+    aliasMap
   };
 }
 
@@ -1681,33 +2280,31 @@ export function loadDriverCustomers(): DriverCustomer[] {
     if (raw) {
       const parsed = JSON.parse(raw);
       if (Array.isArray(parsed) && parsed.length > 0) {
-        // Garantizar unicidad estricta por ID
+        const hom = homologateDriverCustomers(parsed);
+        if (Object.keys(hom.aliasMap).length > 0) {
+          migrateLocalDailyDeliveriesForAliases(hom.aliasMap);
+        }
+
         const customerMap = new Map<string, DriverCustomer>();
-        parsed.forEach((c: DriverCustomer) => {
-          if (!c || !c.id || deleted.has(c.id)) return;
-          const normalized = c.name === 'Tarascos' ? { ...c, name: 'Trascos' } : c;
-          if (!customerMap.has(c.id)) {
-            customerMap.set(c.id, normalized);
-          } else {
-            customerMap.set(c.id, { ...customerMap.get(c.id)!, ...normalized });
-          }
-        });
+        hom.customers.forEach(c => customerMap.set(c.id, c));
 
         const hasHopeWash = Array.from(customerMap.values()).some((c: DriverCustomer) => c.name.toLowerCase().includes('hope wash'));
         const hasItemsArray = Array.from(customerMap.values()).some((c: DriverCustomer) => Array.isArray(c.items) && c.items.length > 0);
         const hasLaDra = customerMap.has('dc_sim_ladra') || Array.from(customerMap.values()).some((c: DriverCustomer) => c.name.toLowerCase().includes('la dra'));
-        
+
         if (!hasHopeWash || !hasItemsArray || !hasLaDra) {
           DEFAULT_DRIVER_CUSTOMERS.forEach((dc: DriverCustomer) => {
             if (!customerMap.has(dc.id) && !deleted.has(dc.id)) {
-              customerMap.set(dc.id, dc);
+              customerMap.set(dc.id, normalizeDriverCustomerItems(dc));
             }
           });
         }
 
-        // Normalizar artículos especiales de reparto (Campo de Golf Bolillo $0, Miriam pozo Mil hojas $22, todos Rosca $45)
         const result = Array.from(customerMap.values()).map(c => normalizeDriverCustomerItems(c));
-        saveDriverCustomers(result);
+        const nextRaw = JSON.stringify(result);
+        if (nextRaw !== raw) {
+          saveDriverCustomers(result);
+        }
         return result;
       }
     }
@@ -1722,19 +2319,12 @@ export function loadDriverCustomers(): DriverCustomer[] {
 }
 
 export function mergeDriverCustomers(existing: DriverCustomer[], incoming: DriverCustomer[]): DriverCustomer[] {
-  const deleted = getDeletedDriverCustomerIds();
-  const map = new Map<string, DriverCustomer>();
-  for (const c of existing || []) {
-    if (c?.id && !deleted.has(c.id)) {
-      map.set(c.id, normalizeDriverCustomerItems(c));
-    }
+  const combined = [...(existing || []), ...(incoming || [])];
+  const hom = homologateDriverCustomers(combined);
+  if (Object.keys(hom.aliasMap).length > 0) {
+    migrateLocalDailyDeliveriesForAliases(hom.aliasMap);
   }
-  for (const c of incoming || []) {
-    if (c?.id && !deleted.has(c.id)) {
-      map.set(c.id, normalizeDriverCustomerItems({ ...(map.get(c.id) || {}), ...c }));
-    }
-  }
-  return Array.from(map.values());
+  return hom.customers;
 }
 
 export function saveDriverCustomers(customers: DriverCustomer[]): void {

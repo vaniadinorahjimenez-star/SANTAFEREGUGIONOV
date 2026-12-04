@@ -31,7 +31,8 @@ import {
   saveDailyDeliverySheet,
   getDailyDeliverySheet,
   mergeDailyDeliverySheets,
-  unmarkDeliveryAsDeleted,
+  markDeliveryAsDeleted,
+  resolveDeliveryClientKeyAlias,
   mergeTickets,
   mergeOrders,
   mergeShiftCuts,
@@ -573,18 +574,29 @@ function handleIncomingRemoteData(serverData: any) {
   if (Array.isArray(serverData.dailyDeliveries) && serverData.dailyDeliveries.length > 0) {
     let anyDeliveryChanged = false;
     serverData.dailyDeliveries.forEach((del: any) => {
-      if (!del?.date || !del?.shift || !del?.quantities) return;
-      const filteredRemote: Record<string, Record<string, number>> = {};
-      for (const [cId, breads] of Object.entries(del.quantities || {})) {
-        const hasActiveBreads = Object.values((breads as any) || {}).some(q => Number(q) > 0);
-        if (hasActiveBreads) {
-          unmarkDeliveryAsDeleted(del.date, del.shift, cId);
-          filteredRemote[cId] = breads as Record<string, number>;
-        }
+      if (!del?.date || !del?.shift) return;
+      const deletedClientIds: string[] = Array.isArray(del.deletedClientIds) ? del.deletedClientIds : [];
+      if (deletedClientIds.length > 0) {
+        deletedClientIds.forEach(cId => {
+          if (cId) markDeliveryAsDeleted(del.date, del.shift, cId);
+        });
       }
       const currentSheet = getDailyDeliverySheet(del.date, del.shift);
-      const mergedSheet = mergeDailyDeliverySheets(currentSheet, filteredRemote, del.date, del.shift);
-      if (JSON.stringify(currentSheet) !== JSON.stringify(mergedSheet)) {
+      const mergedSheet = mergeDailyDeliverySheets(
+        currentSheet,
+        (del.quantities && typeof del.quantities === 'object') ? del.quantities : {},
+        del.date,
+        del.shift,
+        del.updatedAt
+      );
+      if (deletedClientIds.length > 0) {
+        deletedClientIds.forEach(cId => {
+          delete mergedSheet[cId];
+          const canon = resolveDeliveryClientKeyAlias(cId);
+          delete mergedSheet[canon];
+        });
+      }
+      if (JSON.stringify(currentSheet) !== JSON.stringify(mergedSheet) || deletedClientIds.length > 0) {
         saveDailyDeliverySheet(del.date, mergedSheet, del.shift);
         anyDeliveryChanged = true;
       }
@@ -972,16 +984,14 @@ export function initFirebaseAutoSync(
     if (deliveries && deliveries.length > 0) {
       let anyChanged = false;
       deliveries.forEach(del => {
-        const filteredRemote: Record<string, Record<string, number>> = {};
-        for (const [cId, breads] of Object.entries(del.quantities || {})) {
-          const hasActiveBreads = Object.values(breads || {}).some(q => Number(q) > 0);
-          if (hasActiveBreads) {
-            unmarkDeliveryAsDeleted(del.date, del.shift, cId);
-            filteredRemote[cId] = breads as Record<string, number>;
-          }
-        }
         const current = getDailyDeliverySheet(del.date, del.shift);
-        const merged = mergeDailyDeliverySheets(current, filteredRemote, del.date, del.shift);
+        const merged = mergeDailyDeliverySheets(
+          current,
+          del.quantities || {},
+          del.date,
+          del.shift,
+          (del as any).updatedAt
+        );
         if (JSON.stringify(current) !== JSON.stringify(merged)) {
           saveDailyDeliverySheet(del.date, merged, del.shift);
           anyChanged = true;
@@ -1099,6 +1109,7 @@ export async function syncWithCloud(providedData?: {
     date: string;
     shift: 'madrugada' | 'manana' | 'tarde';
     quantities: Record<string, Record<string, number>>;
+    deletedClientIds?: string[];
     updatedAt?: string;
   }>;
 }): Promise<CloudSyncResult> {
@@ -1203,9 +1214,27 @@ export async function syncWithCloud(providedData?: {
 
   if (providedData?.dailyDeliveries && providedData.dailyDeliveries.length > 0) {
     providedData.dailyDeliveries.forEach((del) => {
-      if (del?.date && del?.shift && del?.quantities) {
+      if (del?.date && del?.shift) {
+        if (Array.isArray(del.deletedClientIds) && del.deletedClientIds.length > 0) {
+          del.deletedClientIds.forEach(cId => {
+            if (cId) markDeliveryAsDeleted(del.date, del.shift, cId);
+          });
+        }
         const existing = getDailyDeliverySheet(del.date, del.shift);
-        const mergedSheet = mergeDailyDeliverySheets(existing, del.quantities, del.date, del.shift);
+        const mergedSheet = mergeDailyDeliverySheets(
+          existing,
+          del.quantities || {},
+          del.date,
+          del.shift,
+          del.updatedAt
+        );
+        if (Array.isArray(del.deletedClientIds) && del.deletedClientIds.length > 0) {
+          del.deletedClientIds.forEach(cId => {
+            delete mergedSheet[cId];
+            const canon = resolveDeliveryClientKeyAlias(cId);
+            delete mergedSheet[canon];
+          });
+        }
         saveDailyDeliverySheet(del.date, mergedSheet, del.shift);
       }
     });
@@ -1304,9 +1333,16 @@ export async function notifyCloudDeletion(
 export async function broadcastDailyDeliveryPusher(
   date: string,
   shift: 'madrugada' | 'manana' | 'tarde',
-  quantities: Record<string, Record<string, number>>
+  quantities: Record<string, Record<string, number>>,
+  deletedClientIds?: string[]
 ): Promise<void> {
-  const payload = [{ date, shift, quantities, updatedAt: new Date().toISOString() }];
+  const payload = [{
+    date,
+    shift,
+    quantities,
+    ...(deletedClientIds && deletedClientIds.length > 0 ? { deletedClientIds } : {}),
+    updatedAt: new Date().toISOString()
+  }];
   await Promise.allSettled([
     broadcastSupabaseLivePush({ dailyDeliveries: payload }),
     postToServerSync({ dailyDeliveries: payload, deltaOnly: true }),
@@ -1364,16 +1400,14 @@ export async function syncDailyDeliveriesFromCloud(_dates?: string[]): Promise<b
     }
     if (remoteAll && remoteAll.length > 0) {
       remoteAll.forEach(del => {
-        const filteredRemote: Record<string, Record<string, number>> = {};
-        for (const [cId, breads] of Object.entries(del.quantities || {})) {
-          const hasActiveBreads = Object.values(breads || {}).some(q => Number(q) > 0);
-          if (hasActiveBreads) {
-            unmarkDeliveryAsDeleted(del.date, del.shift, cId);
-            filteredRemote[cId] = breads as Record<string, number>;
-          }
-        }
         const current = getDailyDeliverySheet(del.date, del.shift);
-        const merged = mergeDailyDeliverySheets(current, filteredRemote, del.date, del.shift);
+        const merged = mergeDailyDeliverySheets(
+          current,
+          del.quantities || {},
+          del.date,
+          del.shift,
+          (del as any).updatedAt
+        );
         saveDailyDeliverySheet(del.date, merged, del.shift);
       });
       changed = true;

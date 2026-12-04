@@ -36,6 +36,9 @@ import {
   saveDriverCustomers,
   mergeDriverCustomers,
   normalizeDriverCustomerItems,
+  homologateDriverCustomers,
+  migrateLocalDailyDeliveriesForAliases,
+  markDriverCustomerAsDeleted,
   loadOperationalExpenses,
   saveOperationalExpenses,
   loadSupplierBills,
@@ -109,6 +112,7 @@ import {
   saveCustomerToFirestore,
   subscribeToFirestoreDriverCustomers,
   syncAllDriverCustomersToFirestore,
+  deleteDriverCustomerFromFirestore,
   saveOperationalExpenseToFirestore,
   deleteOperationalExpenseFromFirestore,
   saveSupplierBillToFirestore,
@@ -524,14 +528,29 @@ export default function App() {
       }
     });
 
-    // 4. Escuchar clientes de reparto en tiempo real desde Supabase
+    // 4. Escuchar clientes de reparto en tiempo real desde Supabase y homologar duplicados sin perder datos
     const unsubDriverCustomers = subscribeToFirestoreDriverCustomers((cloudCustomers) => {
       if (cloudCustomers && cloudCustomers.length > 0) {
-        const delDC = getDeletedDriverCustomerIds();
-        setDriverCustomers(prev => {
-          const next = mergeDriverCustomers(prev.filter(c => !delDC.has(c.id)), cloudCustomers);
-          return keepPrevIfSame(prev, next);
-        });
+        const currentLocal = loadDriverCustomers();
+        const hom = homologateDriverCustomers([...currentLocal, ...cloudCustomers]);
+        if (hom.removedIds.length > 0) {
+          const migratedSheets = migrateLocalDailyDeliveriesForAliases(hom.aliasMap);
+          hom.removedIds.forEach(id => {
+            markDriverCustomerAsDeleted(id);
+            deleteDriverCustomerFromFirestore(id).catch(() => {});
+          });
+          notifyCloudDeletion('driverCustomers', hom.removedIds).catch(() => {});
+          if (migratedSheets.length > 0) {
+            syncWithCloud({
+              dailyDeliveries: migratedSheets.map(s => ({
+                ...s,
+                updatedAt: new Date().toISOString()
+              }))
+            }).catch(() => {});
+          }
+        }
+        saveDriverCustomers(hom.customers);
+        setDriverCustomers(prev => keepPrevIfSame(prev, hom.customers));
       }
     });
 
@@ -582,6 +601,34 @@ export default function App() {
       if (hom.customers.length > 0) {
         syncWithCloud({ vipCustomers: hom.customers, vipOrders: hom.orders }).then(() => {
           safeSetItem('santafe_vip_homologate_cloud_v3', 'true');
+        }).catch(() => {});
+      }
+    }
+
+    // Homologar clientes de reparto en nube (eliminar duplicados sin perder datos y proteger Pan Dulce de Carro Rojo)
+    const hasSyncedDriverHomV1 = localStorage.getItem('santafe_driver_homologate_cloud_v1');
+    if (!hasSyncedDriverHomV1 && !isQuotaExceeded()) {
+      const localDriverCusts = loadDriverCustomers();
+      const hom = homologateDriverCustomers(localDriverCusts);
+      const migratedSheets = migrateLocalDailyDeliveriesForAliases(hom.aliasMap);
+      if (hom.removedIds.length > 0) {
+        hom.removedIds.forEach(id => deleteDriverCustomerFromFirestore(id).catch(() => {}));
+        notifyCloudDeletion('driverCustomers', hom.removedIds).catch(() => {});
+      }
+      if (hom.customers.length > 0) {
+        saveDriverCustomers(hom.customers);
+        syncWithCloud({
+          driverCustomers: hom.customers,
+          ...(migratedSheets.length > 0
+            ? {
+                dailyDeliveries: migratedSheets.map(s => ({
+                  ...s,
+                  updatedAt: new Date().toISOString()
+                }))
+              }
+            : {})
+        }).then(() => {
+          safeSetItem('santafe_driver_homologate_cloud_v1', 'true');
         }).catch(() => {});
       }
     }
@@ -791,16 +838,15 @@ export default function App() {
   };
 
   const handleDeleteOrder = (orderId: string) => {
-    let deletedKeys = [orderId];
+    const orderToDelete = orders.find(o => o.id === orderId) || loadOrders().find(o => o.id === orderId);
+    const deletedKeys = orderToDelete?.folio ? [orderToDelete.id, orderToDelete.folio] : [orderId];
+    if (orderToDelete) {
+      markOrderAsDeleted(orderToDelete.id, orderToDelete.folio);
+    } else {
+      markOrderAsDeleted(orderId);
+    }
     setOrders(prev => {
-      const orderToDelete = prev.find(o => o.id === orderId);
-      if (orderToDelete) {
-        markOrderAsDeleted(orderToDelete.id, orderToDelete.folio);
-        if (orderToDelete.folio) deletedKeys = [orderToDelete.id, orderToDelete.folio];
-      } else {
-        markOrderAsDeleted(orderId);
-      }
-      const updated = prev.filter(o => o.id !== orderId);
+      const updated = prev.filter(o => o.id !== orderId && (!orderToDelete?.folio || o.folio !== orderToDelete.folio));
       saveOrders(updated, true);
       return updated;
     });

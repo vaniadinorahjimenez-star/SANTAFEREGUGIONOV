@@ -161,6 +161,7 @@ export interface DriverCustomer {
   priceListKey?: string;
   customPriceOverrides?: Record<string, number>;
   items?: DeliveryClientBreadItem[];
+  updatedAt?: string;
 }
 
 export interface DeliveryRunMetadata {

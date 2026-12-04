@@ -48,8 +48,12 @@ import {
   saveDeliveryRunMeta,
   getNormalizedDriverCustomerItems,
   resolveDeliveryBreadUnitPrice,
+  getAliasesForCanonicalDriverCustomer,
+  resolveCanonicalDriverCustomerId,
+  normalizeDriverCustomerNameKey,
+  mergeDriverCustomerBreadItems,
   parseTimeToMinutes,
-  DAILY_DELIVERY_PREFIX 
+  DAILY_DELIVERY_PREFIX
 } from '../../utils/storage';
 import { 
   printDeliveryClientTicketDirectToPrinter, 
@@ -59,7 +63,6 @@ import {
   subscribeToDailyDelivery,
   saveDailyDeliveryToFirestore,
   fetchDailyDeliveryFromFirestore,
-  deleteClientDeliveryFromFirestore,
   saveSaleTicketToFirestore,
   deleteSaleTicketFromFirestore,
   saveDriverCustomerToFirestore,
@@ -365,31 +368,40 @@ export const DailyDeliverySheet: React.FC<DailyDeliverySheetProps> = ({
   // Eliminar una entrega/vuelta específica
   const executeDeleteDeliveryRun = (client: DriverCustomer, runKey: string, runNumber: number) => {
     playBeep(450, 'sawtooth', 0.05);
+    if (syncTimeoutRef.current) {
+      clearTimeout(syncTimeoutRef.current);
+      syncTimeoutRef.current = null;
+    }
+
+    const removedKeys = [runKey];
     markDeliveryAsDeleted(selectedDate, deliveryShift, runKey);
     dirtyKeysRef.current.delete(runKey);
+    hasPendingFlushRef.current = dirtyKeysRef.current.size > 0;
 
-    setDailyQuantities(prev => {
-      const updated = { ...prev };
-      delete updated[runKey];
-      saveDailyDeliverySheet(selectedDate, updated, deliveryShift);
-      saveDailyDeliveryToFirestore(selectedDate, deliveryShift, updated).catch(console.warn);
-      syncWithCloud({
-        dailyDeliveries: [{
-          date: selectedDate,
-          shift: deliveryShift,
-          quantities: updated,
-          updatedAt: new Date().toISOString()
-        }]
-      }).catch(console.warn);
-      return updated;
-    });
+    const updated = { ...dailyQuantitiesRef.current };
+    delete updated[runKey];
+    dailyQuantitiesRef.current = updated;
+    setDailyQuantities(updated);
+    saveDailyDeliverySheet(selectedDate, updated, deliveryShift);
+
+    const cleanedPayload = buildCleanPayload(updated);
+    const nowIso = new Date().toISOString();
+    saveDailyDeliveryToFirestore(selectedDate, deliveryShift, cleanedPayload).catch(console.warn);
+    syncWithCloud({
+      dailyDeliveries: [{
+        date: selectedDate,
+        shift: deliveryShift,
+        quantities: cleanedPayload,
+        deletedClientIds: removedKeys,
+        updatedAt: nowIso
+      }]
+    }).catch(console.warn);
+    broadcastDailyDeliveryPusher(selectedDate, deliveryShift, cleanedPayload, removedKeys).catch(console.warn);
 
     const updatedMeta = { ...deliveryRunMeta };
     delete updatedMeta[runKey];
     setDeliveryRunMeta(updatedMeta);
     saveDeliveryRunMeta(selectedDate, deliveryShift, updatedMeta);
-
-    deleteClientDeliveryFromFirestore(selectedDate, deliveryShift, runKey).catch(console.warn);
 
     const ticketId = `rep_${selectedDate}_${deliveryShift}_${runKey}`;
     const currentTickets = loadTickets();
@@ -400,6 +412,7 @@ export const DailyDeliverySheet: React.FC<DailyDeliverySheetProps> = ({
     if (onDeleteTicket) onDeleteTicket(ticketId);
 
     setActiveRunPerClient(prev => ({ ...prev, [client.id]: client.id }));
+    window.dispatchEvent(new Event('dailyDeliveryUpdated'));
     showToast(`🗑️ Entrega #${runNumber} de ${client.name} eliminada`);
   };
 
@@ -682,10 +695,10 @@ export const DailyDeliverySheet: React.FC<DailyDeliverySheetProps> = ({
       }
       for (const k of Object.keys(next)) {
         if (deletedSet.has(`${selectedDate}_${deliveryShift}_${k}`) && !dirtyKeysRef.current.has(k)) {
-          const hasRemoteActive = Object.values(next[k] || {}).some(val => Number(val) > 0);
-          if (!hasRemoteActive) delete next[k];
+          delete next[k];
         }
       }
+      dailyQuantitiesRef.current = next;
       saveDailyDeliverySheet(selectedDate, next, deliveryShift);
       return next;
     });
@@ -745,7 +758,8 @@ export const DailyDeliverySheet: React.FC<DailyDeliverySheetProps> = ({
       setOtherShiftsTick(t => t + 1);
       if (syncTimeoutRef.current || dirtyKeysRef.current.size > 0) return;
       const fresh = getDailyDeliverySheet(selectedDate, deliveryShift);
-      setDailyQuantities(prev => mergeDailyDeliverySheets(prev, fresh, selectedDate, deliveryShift));
+      dailyQuantitiesRef.current = fresh;
+      setDailyQuantities(fresh);
     };
     window.addEventListener('dailyDeliveryUpdated', handleDailyDeliveryUpdated);
 
@@ -1386,18 +1400,22 @@ export const DailyDeliverySheet: React.FC<DailyDeliverySheetProps> = ({
       validItems.push({ breadName: 'Bolillo', unitPrice: 4.00 });
     }
 
+    const nowIso = new Date().toISOString();
+    const cleanClientName = formClientName.trim();
+
     if (editingClient) {
       // Modificar existente
       let updatedClientObj: DriverCustomer | null = null;
       const updated = driverCustomers.map(c => {
         if (c.id === editingClient.id) {
-          const mod = {
+          const mod: DriverCustomer = {
             ...c,
-            name: formClientName.trim(),
+            name: cleanClientName,
             driverId: formDriverId,
             phone: formPhone.trim() || undefined,
             address: formAddress.trim() || undefined,
-            items: validItems
+            items: validItems,
+            updatedAt: nowIso
           };
           updatedClientObj = mod;
           return mod;
@@ -1410,25 +1428,52 @@ export const DailyDeliverySheet: React.FC<DailyDeliverySheetProps> = ({
         saveDriverCustomerToFirestore(updatedClientObj).catch(console.warn);
         syncWithCloud({ driverCustomers: [updatedClientObj] }).catch(console.warn);
       }
-      showToast(`✅ Cliente "${formClientName.trim()}" actualizado correctamente`);
+      showToast(`✅ Cliente "${cleanClientName}" actualizado correctamente`);
     } else {
-      // Crear nuevo cliente
-      const newId = `dc_${formDriverId}_${Date.now()}`;
-      const newClient: DriverCustomer = {
-        id: newId,
-        name: formClientName.trim(),
-        driverId: formDriverId,
-        customerType: 'reparto',
-        phone: formPhone.trim() || undefined,
-        address: formAddress.trim() || undefined,
-        items: validItems
-      };
-      const updated = [...driverCustomers, newClient];
-      onUpdateDriverCustomers(updated);
-      saveDriverCustomers(updated);
-      saveDriverCustomerToFirestore(newClient).catch(console.warn);
-      syncWithCloud({ driverCustomers: [newClient] }).catch(console.warn);
-      showToast(`✅ Nuevo cliente "${formClientName.trim()}" agregado a ${formDriverId === 'osvaldo' ? 'Osvaldo' : 'Simón'}`);
+      // Evitar crear clientes duplicados si ya existe uno homologable (Cremeria angeles "1" y "2" permanecen separados)
+      const resolvedCanonId = resolveCanonicalDriverCustomerId({ name: cleanClientName });
+      const normNewName = normalizeDriverCustomerNameKey(cleanClientName);
+      const existingMatch = driverCustomers.find(
+        c =>
+          (resolvedCanonId && c.id === resolvedCanonId) ||
+          (normNewName && normalizeDriverCustomerNameKey(c.name) === normNewName)
+      );
+
+      if (existingMatch) {
+        const mergedClient: DriverCustomer = {
+          ...existingMatch,
+          driverId: formDriverId,
+          phone: formPhone.trim() || existingMatch.phone,
+          address: formAddress.trim() || existingMatch.address,
+          items: mergeDriverCustomerBreadItems(existingMatch.items || [], validItems),
+          updatedAt: nowIso
+        };
+        const updated = driverCustomers.map(c => (c.id === existingMatch.id ? mergedClient : c));
+        onUpdateDriverCustomers(updated);
+        saveDriverCustomers(updated);
+        saveDriverCustomerToFirestore(mergedClient).catch(console.warn);
+        syncWithCloud({ driverCustomers: [mergedClient] }).catch(console.warn);
+        showToast(`✅ Cliente "${existingMatch.name}" actualizado (se evitó duplicar el registro)`);
+      } else {
+        // Crear nuevo cliente
+        const newId = `dc_${formDriverId}_${Date.now()}`;
+        const newClient: DriverCustomer = {
+          id: newId,
+          name: cleanClientName,
+          driverId: formDriverId,
+          customerType: 'reparto',
+          phone: formPhone.trim() || undefined,
+          address: formAddress.trim() || undefined,
+          items: validItems,
+          updatedAt: nowIso
+        };
+        const updated = [...driverCustomers, newClient];
+        onUpdateDriverCustomers(updated);
+        saveDriverCustomers(updated);
+        saveDriverCustomerToFirestore(newClient).catch(console.warn);
+        syncWithCloud({ driverCustomers: [newClient] }).catch(console.warn);
+        showToast(`✅ Nuevo cliente "${cleanClientName}" agregado a ${formDriverId === 'osvaldo' ? 'Osvaldo' : 'Simón'}`);
+      }
     }
 
     setShowAddModal(false);
@@ -1455,7 +1500,7 @@ export const DailyDeliverySheet: React.FC<DailyDeliverySheetProps> = ({
     });
   };
 
-  // Limpiar / Eliminar todos los pedidos cargados de un cliente en este turno (incluyendo todas sus vueltas)
+  // Limpiar / Eliminar todos los pedidos cargados de un cliente en este turno (incluyendo todas sus vueltas y alias)
   const executeClearClient = (c: DriverCustomer) => {
     playBeep(450, 'sawtooth', 0.05);
 
@@ -1465,68 +1510,90 @@ export const DailyDeliverySheet: React.FC<DailyDeliverySheetProps> = ({
     }
 
     const clientId = c.id;
-    const prefix = `${clientId}__run_`;
+    const baseIdsToClear = new Set<string>([
+      clientId,
+      ...getAliasesForCanonicalDriverCustomer(clientId)
+    ]);
 
-    dirtyKeysRef.current.delete(clientId);
+    const matchesClientOrRun = (k: string): boolean => {
+      for (const bid of baseIdsToClear) {
+        if (k === bid || k.startsWith(`${bid}__run_`)) return true;
+      }
+      return false;
+    };
+
+    const removedKeysSet = new Set<string>(baseIdsToClear);
+    Object.keys(dailyQuantitiesRef.current || {}).forEach(k => {
+      if (matchesClientOrRun(k)) removedKeysSet.add(k);
+    });
+    Object.keys(deliveryRunMeta || {}).forEach(k => {
+      if (matchesClientOrRun(k)) removedKeysSet.add(k);
+    });
+    const removedKeys = Array.from(removedKeysSet);
+
     (Array.from(dirtyKeysRef.current) as string[]).forEach(k => {
-      if (k.startsWith(prefix)) dirtyKeysRef.current.delete(k);
+      if (matchesClientOrRun(k)) dirtyKeysRef.current.delete(k);
     });
     hasPendingFlushRef.current = dirtyKeysRef.current.size > 0;
 
-    // 1. Marcar lápida para client.id y todas sus vueltas
-    markDeliveryAsDeleted(selectedDate, deliveryShift, clientId);
-    deleteClientDeliveryFromFirestore(selectedDate, deliveryShift, clientId).catch(console.warn);
+    // 1. Marcar lápida con timestamp para client.id, todas sus vueltas y posibles alias antiguos
+    removedKeys.forEach(k => markDeliveryAsDeleted(selectedDate, deliveryShift, k));
 
-    // 2. Limpiar cantidades en el estado y en localStorage
-    setDailyQuantities(prev => {
-      const updated = { ...prev };
-      Object.keys(updated).forEach(k => {
-        if (k === clientId || k.startsWith(prefix)) {
-          delete updated[k];
-          markDeliveryAsDeleted(selectedDate, deliveryShift, k);
-          deleteClientDeliveryFromFirestore(selectedDate, deliveryShift, k).catch(console.warn);
-        }
-      });
-      saveDailyDeliverySheet(selectedDate, updated, deliveryShift);
-      saveDailyDeliveryToFirestore(selectedDate, deliveryShift, updated).catch(console.warn);
-      syncWithCloud({
-        dailyDeliveries: [{
-          date: selectedDate,
-          shift: deliveryShift,
-          quantities: buildCleanPayload(updated),
-          updatedAt: new Date().toISOString()
-        }]
-      }).catch(console.warn);
-      broadcastDailyDeliveryPusher(selectedDate, deliveryShift, updated).catch(console.warn);
-      return updated;
+    // 2. Limpiar cantidades de forma síncrona en ref, estado y localStorage
+    const updated = { ...dailyQuantitiesRef.current };
+    removedKeys.forEach(k => {
+      delete updated[k];
     });
+    dailyQuantitiesRef.current = updated;
+    setDailyQuantities(updated);
+    saveDailyDeliverySheet(selectedDate, updated, deliveryShift);
 
-    // 3. Limpiar deliveryRunMeta
+    // 3. Una sola escritura autoritativa hacia Firestore/Supabase, Servidor y Pusher con deletedClientIds
+    const cleanedPayload = buildCleanPayload(updated);
+    const nowIso = new Date().toISOString();
+    saveDailyDeliveryToFirestore(selectedDate, deliveryShift, cleanedPayload).catch(console.warn);
+    syncWithCloud({
+      dailyDeliveries: [{
+        date: selectedDate,
+        shift: deliveryShift,
+        quantities: cleanedPayload,
+        deletedClientIds: removedKeys,
+        updatedAt: nowIso
+      }]
+    }).catch(console.warn);
+    broadcastDailyDeliveryPusher(selectedDate, deliveryShift, cleanedPayload, removedKeys).catch(console.warn);
+
+    // 4. Limpiar deliveryRunMeta
     const updatedMeta = { ...deliveryRunMeta };
     Object.keys(updatedMeta).forEach(k => {
-      if (k === clientId || k.startsWith(prefix)) {
+      if (matchesClientOrRun(k)) {
         delete updatedMeta[k];
       }
     });
     setDeliveryRunMeta(updatedMeta);
     saveDeliveryRunMeta(selectedDate, deliveryShift, updatedMeta);
 
-    // 4. Eliminar tickets de venta asociados para este cliente en Caja, Historial y Firestore
+    // 5. Eliminar tickets de venta asociados para este cliente en Caja, Historial y Firestore
     const currentTickets = loadTickets();
     const removedTicketIds: string[] = [];
+    const normClientName = normalizeDriverCustomerNameKey(c.name);
     const filtered = currentTickets.filter(t => {
-      if (t.id === `rep_${selectedDate}_${deliveryShift}_${clientId}` || t.id.startsWith(`rep_${selectedDate}_${deliveryShift}_${clientId}__run_`)) {
-        removedTicketIds.push(t.id);
-        return false;
+      for (const k of removedKeys) {
+        if (t.id === `rep_${selectedDate}_${deliveryShift}_${k}` || t.id.startsWith(`rep_${selectedDate}_${deliveryShift}_${k}__run_`)) {
+          removedTicketIds.push(t.id);
+          return false;
+        }
       }
+      const normTicketName = normalizeDriverCustomerNameKey(t.customerName || '');
       if (
-        t.isDelivery && 
-        t.deliveryDate === selectedDate && 
-        (t.deliveryShift === deliveryShift || 
-          (deliveryShift === 'madrugada' && t.shift === 'turno1') || 
-          (deliveryShift === 'manana' && t.shift === 'turno1') || 
-          (deliveryShift === 'tarde' && t.shift === 'turno2')) && 
-        (t.customerName?.trim().toLowerCase().startsWith(c.name.trim().toLowerCase()) || (t as any).customerId === clientId)
+        t.isDelivery &&
+        t.deliveryDate === selectedDate &&
+        (t.deliveryShift === deliveryShift ||
+          (deliveryShift === 'madrugada' && t.shift === 'turno1') ||
+          (deliveryShift === 'manana' && t.shift === 'turno1') ||
+          (deliveryShift === 'tarde' && t.shift === 'turno2')) &&
+        (baseIdsToClear.has(String((t as any).customerId || '')) ||
+          (normClientName && normTicketName && (normTicketName === normClientName || normTicketName.startsWith(normClientName))))
       ) {
         removedTicketIds.push(t.id);
         return false;
@@ -1534,12 +1601,16 @@ export const DailyDeliverySheet: React.FC<DailyDeliverySheetProps> = ({
       return true;
     });
     saveTickets(filtered, true);
-    deleteSaleTicketFromFirestore(`rep_${selectedDate}_${deliveryShift}_${clientId}`).catch(() => {});
-    if (removedTicketIds.length > 0) {
-      notifyCloudDeletion('tickets', removedTicketIds).catch(() => {});
-    }
-    if (onDeleteTicket) {
-      onDeleteTicket(`rep_${selectedDate}_${deliveryShift}_${clientId}`);
+    const ticketIdsToDelete = Array.from(new Set([
+      ...removedTicketIds,
+      `rep_${selectedDate}_${deliveryShift}_${clientId}`
+    ]));
+    ticketIdsToDelete.forEach(tid => {
+      deleteSaleTicketFromFirestore(tid).catch(() => {});
+      if (onDeleteTicket) onDeleteTicket(tid);
+    });
+    if (ticketIdsToDelete.length > 0) {
+      notifyCloudDeletion('tickets', ticketIdsToDelete).catch(() => {});
     }
 
     setActiveRunPerClient(prev => {

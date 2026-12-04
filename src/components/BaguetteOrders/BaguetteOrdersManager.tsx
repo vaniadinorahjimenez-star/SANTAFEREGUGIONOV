@@ -41,7 +41,14 @@ interface BaguetteOrdersManagerProps {
   onDeleteOrder: (orderId: string) => void;
 }
 
-const MAX_BAGUETTES_PER_HOUR = 120;
+const BRANCH_MAX_BAGUETTES_PER_HOUR: Record<BranchId, number> = {
+  refugio: 140,
+  zakia: 100
+};
+
+function getBranchMaxBaguettesPerHour(branch: BranchId): number {
+  return BRANCH_MAX_BAGUETTES_PER_HOUR[branch] ?? 140;
+}
 
 const HOURLY_SLOTS: string[] = [
   '08:00',
@@ -165,11 +172,11 @@ export const BaguetteOrdersManager: React.FC<BaguetteOrdersManagerProps> = ({
   // Fecha seleccionada para programar y consultar pedidos
   const [selectedDate, setSelectedDate] = useState<string>(todayStr);
 
-  // Alcance del límite de 120 baguettes/hora: horno compartido (ambas) o por sucursal
-  const [capacityScope, setCapacityScope] = useState<'global' | 'branch'>('global');
+  // Capacidad independiente por sucursal (El Refugio: 140/hr, Zakia: 100/hr) — sin hornos compartidos
+  const branchMaxPerHour = getBranchMaxBaguettesPerHour(selectedBranch);
 
-  // Alcance del Ticket de Panaderos: solo sucursal activa o consolidado (Refugio + Zakia)
-  const [bakerTicketScope, setBakerTicketScope] = useState<'branch' | 'todas'>('todas');
+  // Alcance del Ticket de Panaderos: por defecto la sucursal activa (hornos independientes), con opción de ver ambas
+  const [bakerTicketScope, setBakerTicketScope] = useState<'branch' | 'todas'>('branch');
   const [bakerHourFilter, setBakerHourFilter] = useState<string>('todos');
 
   // Estado del formulario de nuevo pedido / edición
@@ -254,7 +261,7 @@ export const BaguetteOrdersManager: React.FC<BaguetteOrdersManagerProps> = ({
     return Array.from(names);
   }, [customFlavors, dateBaguetteOrders, flavorQuantities]);
 
-  // Cálculo de ocupación por horario (máx 120 baguettes/hora)
+  // Cálculo de ocupación por horario independiente por sucursal (El Refugio: máx 140/hr, Zakia: máx 100/hr)
   // Si estamos editando un pedido, excluimos sus piezas actuales para validar correctamente el espacio real.
   const hourlyCapacityMap = useMemo(() => {
     const map: Record<
@@ -278,7 +285,7 @@ export const BaguetteOrdersManager: React.FC<BaguetteOrdersManagerProps> = ({
         used: 0,
         refugioUsed: 0,
         zakiaUsed: 0,
-        remaining: MAX_BAGUETTES_PER_HOUR,
+        remaining: branchMaxPerHour,
         ordersCount: 0,
         isFull: false
       };
@@ -287,7 +294,7 @@ export const BaguetteOrdersManager: React.FC<BaguetteOrdersManagerProps> = ({
     dateBaguetteOrders.forEach(order => {
       if (editingOrderId && order.id === editingOrderId) return;
       const branch = getOrderBranch(order);
-      if (capacityScope === 'branch' && branch !== selectedBranch) return;
+      if (branch !== selectedBranch) return;
 
       const slot = normalizeSlotHour(order.deliveryTime);
       const qty = getOrderTotalPieces(order);
@@ -300,12 +307,12 @@ export const BaguetteOrdersManager: React.FC<BaguetteOrdersManagerProps> = ({
     });
 
     HOURLY_SLOTS.forEach(h => {
-      map[h].remaining = Math.max(0, MAX_BAGUETTES_PER_HOUR - map[h].used);
+      map[h].remaining = Math.max(0, branchMaxPerHour - map[h].used);
       map[h].isFull = map[h].remaining <= 0;
     });
 
     return map;
-  }, [dateBaguetteOrders, capacityScope, selectedBranch, editingOrderId]);
+  }, [dateBaguetteOrders, selectedBranch, branchMaxPerHour, editingOrderId]);
 
   // Total de baguettes que está armando el usuario en el formulario
   const formTotalPieces = useMemo(() => {
@@ -345,7 +352,7 @@ export const BaguetteOrdersManager: React.FC<BaguetteOrdersManagerProps> = ({
 
   // Helpers de cantidad de sabores
   const setFlavorQty = (flavor: string, qty: number) => {
-    const clean = Math.max(0, Math.min(MAX_BAGUETTES_PER_HOUR, isNaN(qty) ? 0 : Math.round(qty)));
+    const clean = Math.max(0, Math.min(branchMaxPerHour, isNaN(qty) ? 0 : Math.round(qty)));
     setFormError('');
     setFlavorQuantities(prev => {
       if (clean === 0) {
@@ -394,8 +401,10 @@ export const BaguetteOrdersManager: React.FC<BaguetteOrdersManagerProps> = ({
       setFormError('Selecciona al menos 1 baguette en algún sabor.');
       return;
     }
-    if (formTotalPieces > MAX_BAGUETTES_PER_HOUR) {
-      setFormError(`Un solo horario acepta máximo ${MAX_BAGUETTES_PER_HOUR} baguettes. Divide el pedido en dos horarios.`);
+    if (formTotalPieces > branchMaxPerHour) {
+      setFormError(
+        `En ${getBranchDisplayName(selectedBranch)} un solo horario acepta máximo ${branchMaxPerHour} baguettes. Divide el pedido en dos horarios.`
+      );
       return;
     }
     if (exceedsSelectedSlot) {
@@ -469,8 +478,8 @@ export const BaguetteOrdersManager: React.FC<BaguetteOrdersManagerProps> = ({
       `Pedido #${assignedNumber} guardado · ${cleanName} (${formTotalPieces} baguettes para las ${formatHourLabel12(selectedHour)})`
     );
 
-    // Si este horario se llenó exactamente al llegar a 120, mover al siguiente horario disponible
-    const willBeFull = currentSlotInfo.used + formTotalPieces >= MAX_BAGUETTES_PER_HOUR;
+    // Si este horario se llenó exactamente al llegar al límite de la sucursal, mover al siguiente horario disponible
+    const willBeFull = currentSlotInfo.used + formTotalPieces >= branchMaxPerHour;
     if (willBeFull) {
       const nextOpen = HOURLY_SLOTS.find(
         h => h !== selectedHour && hourlyCapacityMap[h].remaining > 0
@@ -762,11 +771,19 @@ export const BaguetteOrdersManager: React.FC<BaguetteOrdersManagerProps> = ({
 
     const allRows = HOURLY_SLOTS.map(h => {
       const row = hourMap.get(h)!;
-      const remaining = Math.max(0, MAX_BAGUETTES_PER_HOUR - row.totalPieces);
+      const refugioRemaining = Math.max(0, BRANCH_MAX_BAGUETTES_PER_HOUR.refugio - row.refugioPieces);
+      const zakiaRemaining = Math.max(0, BRANCH_MAX_BAGUETTES_PER_HOUR.zakia - row.zakiaPieces);
+      const remaining = Math.max(0, branchMaxPerHour - row.totalPieces);
+      const isFull =
+        bakerTicketScope === 'todas'
+          ? refugioRemaining <= 0 && zakiaRemaining <= 0
+          : remaining <= 0;
       return {
         ...row,
+        refugioRemaining,
+        zakiaRemaining,
         remaining,
-        isFull: remaining <= 0
+        isFull
       };
     });
 
@@ -781,7 +798,7 @@ export const BaguetteOrdersManager: React.FC<BaguetteOrdersManagerProps> = ({
       totalRefugioPieces,
       totalZakiaPieces
     };
-  }, [dateBaguetteOrders, bakerTicketScope, selectedBranch]);
+  }, [dateBaguetteOrders, bakerTicketScope, selectedBranch, branchMaxPerHour]);
 
   const openExternalLink = (url: string) => {
     const a = document.createElement('a');
@@ -857,7 +874,7 @@ export const BaguetteOrdersManager: React.FC<BaguetteOrdersManagerProps> = ({
               Pedidos Baguettes
             </h1>
             <p className="text-xs sm:text-sm text-slate-500 mt-0.5 tabular-nums">
-              Capacidad máxima: {MAX_BAGUETTES_PER_HOUR} baguettes por hora
+              Hornos independientes · El Refugio: máx. {BRANCH_MAX_BAGUETTES_PER_HOUR.refugio}/hr · Zakia: máx. {BRANCH_MAX_BAGUETTES_PER_HOUR.zakia}/hr
               <span className="mx-1.5" aria-hidden="true">·</span>
               {formatFriendlyDateEs(selectedDate)}
               <span className="mx-1.5" aria-hidden="true">·</span>
@@ -1092,7 +1109,7 @@ export const BaguetteOrdersManager: React.FC<BaguetteOrdersManagerProps> = ({
             </div>
           </div>
 
-          {/* PASO 2: HORA DE RECOLECCIÓN (SELECCIÓN VISUAL RÁPIDA CON CUPO DE 120/HR) */}
+          {/* PASO 2: HORA DE RECOLECCIÓN (HORNO INDEPENDIENTE POR SUCURSAL) */}
           <div className="space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
@@ -1101,34 +1118,13 @@ export const BaguetteOrdersManager: React.FC<BaguetteOrdersManagerProps> = ({
                   3. Hora de recolección
                 </span>
                 <span className="text-xs text-slate-500 tabular-nums">
-                  · Seleccionada: <strong className="text-slate-900">{formatHourLabel12(selectedHour)}</strong> ({currentSlotInfo.remaining} libres de {MAX_BAGUETTES_PER_HOUR})
+                  · Seleccionada: <strong className="text-slate-900">{formatHourLabel12(selectedHour)}</strong> ({currentSlotInfo.remaining} libres de {branchMaxPerHour})
                 </span>
               </div>
 
-              <div className="inline-flex items-center p-0.5 bg-slate-100 rounded-lg border border-slate-200 text-xs">
-                <button
-                  type="button"
-                  onClick={() => setCapacityScope('global')}
-                  className={`px-2.5 py-1 rounded-md font-semibold transition-colors cursor-pointer whitespace-nowrap ${
-                    capacityScope === 'global'
-                      ? 'bg-white text-slate-900 shadow-2xs'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  Cupo compartido (120/hr)
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setCapacityScope('branch')}
-                  className={`px-2.5 py-1 rounded-md font-semibold transition-colors cursor-pointer whitespace-nowrap ${
-                    capacityScope === 'branch'
-                      ? 'bg-white text-slate-900 shadow-2xs'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  Solo {getBranchDisplayName(selectedBranch)}
-                </button>
-              </div>
+              <span className="px-2.5 py-1 rounded-lg bg-slate-100 border border-slate-200 text-xs font-semibold text-slate-700 tabular-nums whitespace-nowrap">
+                Horno {getBranchDisplayName(selectedBranch)} · máx. {branchMaxPerHour}/hr
+              </span>
             </div>
 
             <div className="grid grid-cols-3 sm:grid-cols-5 lg:grid-cols-7 gap-2">
@@ -1247,7 +1243,7 @@ export const BaguetteOrdersManager: React.FC<BaguetteOrdersManagerProps> = ({
                       <input
                         type="number"
                         min={0}
-                        max={MAX_BAGUETTES_PER_HOUR}
+                        max={branchMaxPerHour}
                         value={qty === 0 ? '' : qty}
                         placeholder="0"
                         onChange={e => setFlavorQty(flavor, parseInt(e.target.value || '0', 10))}
@@ -1389,20 +1385,6 @@ export const BaguetteOrdersManager: React.FC<BaguetteOrdersManagerProps> = ({
               <button
                 type="button"
                 onClick={() => {
-                  setBakerTicketScope('todas');
-                  setBakerHourFilter('todos');
-                }}
-                className={`px-3 py-1.5 rounded-lg font-semibold transition-colors cursor-pointer whitespace-nowrap ${
-                  bakerTicketScope === 'todas'
-                    ? 'bg-slate-900 text-white'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                Ambas (Refugio + Zakia)
-              </button>
-              <button
-                type="button"
-                onClick={() => {
                   setBakerTicketScope('branch');
                   setBakerHourFilter('todos');
                 }}
@@ -1412,7 +1394,21 @@ export const BaguetteOrdersManager: React.FC<BaguetteOrdersManagerProps> = ({
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                Solo {getBranchDisplayName(selectedBranch)}
+                Solo {getBranchDisplayName(selectedBranch)} (máx. {branchMaxPerHour}/hr)
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setBakerTicketScope('todas');
+                  setBakerHourFilter('todos');
+                }}
+                className={`px-3 py-1.5 rounded-lg font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                  bakerTicketScope === 'todas'
+                    ? 'bg-slate-900 text-white'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Ver Ambas (Refugio + Zakia)
               </button>
             </div>
           </div>
@@ -1426,7 +1422,9 @@ export const BaguetteOrdersManager: React.FC<BaguetteOrdersManagerProps> = ({
                 Acumulado por Hora (desglosado por tipo)
               </h3>
               <p className="text-xs text-slate-500">
-                Cantidad de baguettes por cada horario y cada sabor, con cupo de {MAX_BAGUETTES_PER_HOUR}/hora.
+                {bakerTicketScope === 'branch'
+                  ? `Cantidad de baguettes por horario y sabor en ${getBranchDisplayName(selectedBranch)} (horno independiente, máx. ${branchMaxPerHour}/hora).`
+                  : `Vista combinada de ambas sucursales con hornos independientes (El Refugio máx. ${BRANCH_MAX_BAGUETTES_PER_HOUR.refugio}/hr · Zakia máx. ${BRANCH_MAX_BAGUETTES_PER_HOUR.zakia}/hr).`}
               </p>
             </div>
 
@@ -1461,7 +1459,7 @@ export const BaguetteOrdersManager: React.FC<BaguetteOrdersManagerProps> = ({
                       Total Hora
                     </th>
                     <th className="py-2.5 px-3 font-bold text-right whitespace-nowrap">
-                      Cupo (/{MAX_BAGUETTES_PER_HOUR})
+                      {bakerTicketScope === 'branch' ? `Cupo (/${branchMaxPerHour})` : 'Cupo (Indep.)'}
                     </th>
                   </tr>
                 </thead>
@@ -1471,7 +1469,10 @@ export const BaguetteOrdersManager: React.FC<BaguetteOrdersManagerProps> = ({
                       accumulationMatrix.flavorsSorted.length > 0
                         ? accumulationMatrix.flavorsSorted.map(f => f.flavor)
                         : DEFAULT_BAGUETTE_FLAVORS.map(f => f.name);
-                    const isLow = !row.isFull && row.remaining <= 30;
+                    const isLow =
+                      bakerTicketScope === 'todas'
+                        ? row.refugioRemaining <= 30 || row.zakiaRemaining <= 25
+                        : !row.isFull && row.remaining <= 30;
                     return (
                       <tr
                         key={row.hour}
@@ -1512,7 +1513,11 @@ export const BaguetteOrdersManager: React.FC<BaguetteOrdersManagerProps> = ({
                                 : 'text-emerald-700'
                           }`}
                         >
-                          {row.isFull ? 'Lleno' : `${row.remaining} libres`}
+                          {bakerTicketScope === 'todas'
+                            ? `Ref ${row.refugioRemaining}/${BRANCH_MAX_BAGUETTES_PER_HOUR.refugio} · Zak ${row.zakiaRemaining}/${BRANCH_MAX_BAGUETTES_PER_HOUR.zakia}`
+                            : row.isFull
+                              ? 'Lleno'
+                              : `${row.remaining} libres`}
                         </td>
                       </tr>
                     );

@@ -319,7 +319,7 @@ async function ensureSupabaseHydrated(force = false) {
               if (d?.date && d?.shift) delMap.set(`${d.date}_${d.shift}`, d);
             }
             for (const d of incoming || []) {
-              if (!d?.date || !d?.shift || !d?.quantities) continue;
+              if (!d?.date || !d?.shift) continue;
               const key = `${d.date}_${d.shift}`;
               const prev = delMap.get(key);
               const mergedQty = { ...(prev?.quantities || {}) };
@@ -329,6 +329,11 @@ async function ensureSupabaseHydrated(force = false) {
                     ...(mergedQty[clientId] && typeof mergedQty[clientId] === 'object' ? mergedQty[clientId] : {}),
                     ...breads
                   };
+                }
+              }
+              if (Array.isArray(d.deletedClientIds)) {
+                for (const delId of d.deletedClientIds) {
+                  if (delId) delete mergedQty[delId];
                 }
               }
               delMap.set(key, {
@@ -889,8 +894,9 @@ app.post(['/api/sync', '/.netlify/functions/sync-data'], (req, res) => {
       (serverStore.dailyDeliveries || []).forEach(d => {
         if (d?.date && d?.shift) delMap.set(`${d.date}_${d.shift}`, d);
       });
+      const mergedDeliveriesForDiff = [];
       payload.dailyDeliveries.forEach(d => {
-        if (d?.date && d?.shift && d?.quantities) {
+        if (d?.date && d?.shift && (d?.quantities || Array.isArray(d?.deletedClientIds))) {
           const key = `${d.date}_${d.shift}`;
           const prev = delMap.get(key);
           const mergedQty = { ...(prev?.quantities || {}) };
@@ -902,16 +908,28 @@ app.post(['/api/sync', '/.netlify/functions/sync-data'], (req, res) => {
               };
             }
           }
-          delMap.set(key, {
+          const deletedClientIds = Array.isArray(d.deletedClientIds) ? d.deletedClientIds.filter(Boolean) : [];
+          for (const delId of deletedClientIds) {
+            delete mergedQty[delId];
+          }
+          const nextEntry = {
             id: d.id || key,
             date: d.date,
             shift: d.shift,
             quantities: mergedQty,
             updatedAt: d.updatedAt || new Date().toISOString()
+          };
+          delMap.set(key, nextEntry);
+          mergedDeliveriesForDiff.push({
+            ...nextEntry,
+            ...(deletedClientIds.length > 0 ? { deletedClientIds } : {})
           });
         }
       });
       serverStore.dailyDeliveries = Array.from(delMap.values());
+      if (mergedDeliveriesForDiff.length > 0) {
+        supabaseDiffPayload.dailyDeliveries = mergedDeliveriesForDiff;
+      }
     }
 
     if (Array.isArray(payload.driverSettlements) && payload.driverSettlements.length > 0) {
@@ -941,8 +959,42 @@ app.post(['/api/sync', '/.netlify/functions/sync-data'], (req, res) => {
 
     if (Array.isArray(payload.driverCustomers) && payload.driverCustomers.length > 0) {
       const dcMap = new Map();
+      const normBread = (s) => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+      const mergeItemsServer = (prevItems = [], incItems = []) => {
+        const res = [];
+        const idxMap = new Map();
+        for (const it of [...prevItems, ...incItems]) {
+          if (!it?.breadName) continue;
+          const k = normBread(it.breadName);
+          if (!idxMap.has(k)) {
+            idxMap.set(k, res.length);
+            res.push({ breadName: it.breadName, unitPrice: Number(it.unitPrice) || 0 });
+          } else {
+            const idx = idxMap.get(k);
+            if (Number(it.unitPrice) > 0) {
+              res[idx] = { ...res[idx], unitPrice: Number(it.unitPrice) };
+            }
+          }
+        }
+        return res;
+      };
       (serverStore.driverCustomers || []).forEach(c => { if (c?.id && !delDriverCust.has(c.id)) dcMap.set(c.id, c); });
-      payload.driverCustomers.forEach(c => { if (c?.id && !delDriverCust.has(c.id)) dcMap.set(c.id, { ...(dcMap.get(c.id) || {}), ...c }); });
+      payload.driverCustomers.forEach(c => {
+        if (!c?.id || delDriverCust.has(c.id)) return;
+        const prev = dcMap.get(c.id);
+        if (!prev) {
+          dcMap.set(c.id, c);
+        } else {
+          const prevTs = prev.updatedAt ? new Date(prev.updatedAt).getTime() : 0;
+          const incTs = c.updatedAt ? new Date(c.updatedAt).getTime() : 0;
+          const items = incTs > prevTs && Array.isArray(c.items) && c.items.length > 0
+            ? c.items
+            : (prevTs > incTs && Array.isArray(prev.items) && prev.items.length > 0
+              ? prev.items
+              : mergeItemsServer(prev.items, c.items));
+          dcMap.set(c.id, { ...prev, ...c, items });
+        }
+      });
       serverStore.driverCustomers = Array.from(dcMap.values());
     } else {
       serverStore.driverCustomers = (serverStore.driverCustomers || []).filter(c => c?.id && !delDriverCust.has(c.id));
