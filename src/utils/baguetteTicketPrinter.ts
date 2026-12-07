@@ -48,6 +48,23 @@ export function getBranchDisplayName(branch?: BranchId): string {
   return branch === 'zakia' ? 'Zakia' : 'El Refugio';
 }
 
+export function formatBaguetteOrderNumber(num: number | undefined): string {
+  const n = Math.max(1, Math.floor(Number(num) || 1));
+  return String(n).padStart(5, '0');
+}
+
+function formatFriendlyDateTicket(dateStr: string): string {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr || '')) return dateStr || '';
+  const days = ['Domingo', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado'];
+  const months = [
+    'enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio',
+    'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'
+  ];
+  const [y, m, d] = dateStr.split('-').map(Number);
+  const dt = new Date(y, m - 1, d, 12, 0, 0);
+  return `${days[dt.getDay()]} ${d} de ${months[m - 1]} ${y}`;
+}
+
 function printHtmlViaHiddenIframe(iframeId: string, htmlContent: string): boolean {
   try {
     let iframe = document.getElementById(iframeId) as HTMLIFrameElement | null;
@@ -250,7 +267,7 @@ export function printBakerBaguetteTicket(
 
   <div class="divider"></div>
   <div class="center" style="font-size: 10px;">
-    Capacidad horno: 120 baguettes / hora
+    Hornos independientes · El Refugio: 140/hr · Zakia: 100/hr
   </div>
 </body>
 </html>`;
@@ -259,7 +276,8 @@ export function printBakerBaguetteTicket(
 }
 
 /**
- * Imprime el comprobante individual del cliente con su número de pedido, horario y sabores.
+ * Imprime el comprobante individual del cliente con su número de pedido (00001+),
+ * horario de recolección, teléfono de Panadería El Refugio y mensaje de felices fiestas.
  */
 export function printCustomerBaguetteTicket(
   order: BakeryOrder,
@@ -269,9 +287,12 @@ export function printCustomerBaguetteTicket(
   const pageWidth = is58mm ? '58mm' : '80mm';
   const bodyWidth = is58mm ? '52mm' : '72mm';
   const orderNum = order.baguetteOrderNumber || 1;
+  const orderNumFormatted = formatBaguetteOrderNumber(orderNum);
   const totalPieces = (order.items || []).reduce((acc, it) => acc + (Number(it.quantity) || 0), 0);
   const branchLabel = getBranchDisplayName(order.branch);
   const hourLabel = formatHourLabel12(order.deliveryTime);
+  const dateLabel = formatFriendlyDateTicket(order.deliveryDate);
+  const refugioPhone = (settings.phone || '442 816 3291').trim();
 
   const itemsHtml = (order.items || [])
     .filter(it => (Number(it.quantity) || 0) > 0)
@@ -288,14 +309,14 @@ export function printCustomerBaguetteTicket(
 <html lang="es">
 <head>
   <meta charset="UTF-8" />
-  <title>Pedido Baguettes #${orderNum}</title>
+  <title>Pedido Baguettes #${orderNumFormatted}</title>
   <style>
     @page { size: ${pageWidth} auto; margin: 0; }
     * { box-sizing: border-box; }
     body {
       width: ${bodyWidth};
       margin: 0 auto;
-      padding: 6px 4px 14px;
+      padding: 6px 4px 16px;
       font-family: 'Courier New', Courier, monospace;
       color: #000;
       font-size: ${is58mm ? '11px' : '12px'};
@@ -306,29 +327,47 @@ export function printCustomerBaguetteTicket(
     .divider { border-bottom: 2px dashed #000; margin: 6px 0; }
     .order-box {
       border: 2px solid #000;
-      padding: 5px;
+      padding: 6px 5px;
       text-align: center;
       margin: 6px 0;
     }
-    .order-num { font-size: 20px; font-weight: 900; }
-    .row { display: flex; justify-content: space-between; padding: 2px 0; border-bottom: 1px dotted #777; }
-    .total { display: flex; justify-content: space-between; font-size: 14px; font-weight: 900; padding-top: 4px; }
+    .order-num { font-size: ${is58mm ? '20px' : '22px'}; font-weight: 900; letter-spacing: 1px; margin: 2px 0; }
+    .order-hour { font-size: ${is58mm ? '15px' : '17px'}; font-weight: 900; margin-top: 3px; }
+    .order-date { font-size: 10.5px; font-weight: 700; margin-top: 2px; }
+    .row { display: flex; justify-content: space-between; padding: 2.5px 0; border-bottom: 1px dotted #777; }
+    .total { display: flex; justify-content: space-between; font-size: 14px; font-weight: 900; padding-top: 5px; }
+    .reminder-box {
+      border: 1.5px dashed #000;
+      padding: 5px;
+      margin-top: 6px;
+      text-align: center;
+      font-size: 10.5px;
+      font-weight: 700;
+    }
+    .holidays {
+      margin-top: 6px;
+      text-align: center;
+      font-size: 11px;
+      font-weight: 900;
+    }
   </style>
 </head>
 <body>
   <div class="center">
     <div class="bold" style="font-size: 13px;">${escapeHtml(settings.bakeryName || 'Panadería Santa Fé')}</div>
     <div style="font-size: 11px;">Sucursal: ${escapeHtml(branchLabel)}</div>
+    <div class="bold" style="font-size: 11px; margin-top: 2px;">Tel. El Refugio: ${escapeHtml(refugioPhone)}</div>
   </div>
 
   <div class="order-box">
     <div style="font-size: 10px; font-weight: 700;">PEDIDO DE BAGUETTES</div>
-    <div class="order-num">PEDIDO #${orderNum}</div>
-    <div style="font-size: 11px; font-weight: 900;">RECOGER: ${escapeHtml(order.deliveryDate)} · ${escapeHtml(hourLabel)}</div>
+    <div class="order-num">PEDIDO #${orderNumFormatted}</div>
+    <div class="order-hour">HORA: ${escapeHtml(hourLabel)}</div>
+    <div class="order-date">${escapeHtml(dateLabel)}</div>
   </div>
 
   <div><span class="bold">Cliente:</span> ${escapeHtml(order.customerName)}</div>
-  ${order.customerPhone ? `<div><span class="bold">Teléfono:</span> ${escapeHtml(order.customerPhone)}</div>` : ''}
+  ${order.customerPhone ? `<div><span class="bold">Tel. cliente:</span> ${escapeHtml(order.customerPhone)}</div>` : ''}
 
   <div class="divider"></div>
   ${itemsHtml}
@@ -341,8 +380,15 @@ export function printCustomerBaguetteTicket(
       ? `<div class="divider"></div><div style="font-size: 10.5px;"><span class="bold">Nota:</span> ${escapeHtml(order.notes)}</div>`
       : ''
   }
-  <div class="divider"></div>
-  <div class="center" style="font-size: 10px;">Presenta tu número de pedido al recoger. ¡Gracias por tu preferencia!</div>
+
+  <div class="reminder-box">
+    Por favor, pase a recoger su pedido a tiempo en el horario indicado.
+    <div style="font-weight: 700; margin-top: 3px;">Presente su #${orderNumFormatted} al recoger.</div>
+  </div>
+
+  <div class="holidays">
+    ¡Gracias por su preferencia y felices fiestas!
+  </div>
 </body>
 </html>`;
 

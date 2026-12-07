@@ -384,9 +384,9 @@ export const SelfCheckoutKiosk: React.FC<SelfCheckoutKioskProps> = ({
         {/* Columna izquierda: Piezas + Productos */}
         <section className="col-span-12 md:col-span-8 flex flex-col gap-2.5 min-h-0 overflow-hidden">
           {/* Selector rápido de número de piezas (1-10, 15-50 y + manual) */}
-          <div className="shrink-0 bg-white border border-[#E5E1DA] rounded-xl px-2.5 py-2 space-y-1.5">
+          <div className="shrink-0 bg-white border-2 border-[#D6CEC2] rounded-xl px-2.5 py-2 space-y-1.5">
             <div className="flex items-center gap-1.5">
-              <span className="text-xs font-extrabold uppercase tracking-wide text-slate-500 px-1 shrink-0 w-12">
+              <span className="text-xs sm:text-sm font-black uppercase tracking-tight text-black px-0.5 shrink-0 w-14">
                 Piezas
               </span>
               <div className="flex-1 grid grid-cols-10 gap-1">
@@ -400,10 +400,10 @@ export const SelfCheckoutKiosk: React.FC<SelfCheckoutKioskProps> = ({
                         playBeep(760, 'sine', 0.03);
                         setSelectedMultiplier(num);
                       }}
-                      className={`h-10 rounded-lg font-black text-base tabular-nums transition-all cursor-pointer active:scale-95 ${
+                      className={`h-11 sm:h-12 rounded-lg font-black text-xl sm:text-2xl tabular-nums transition-all cursor-pointer active:scale-95 ${
                         isSelected
-                          ? 'bg-[#D95D39] text-white shadow-xs'
-                          : 'bg-[#FAF8F6] text-[#2C1810] border border-[#E5E1DA] hover:bg-[#FFF5F0]'
+                          ? 'bg-[#D95D39] text-white border-2 border-[#A83C1E] shadow-xs'
+                          : 'bg-[#FAF8F6] text-black border-2 border-[#C8C0B4] hover:bg-[#FFF5F0] hover:border-[#D95D39]'
                       }`}
                     >
                       {num}
@@ -414,7 +414,7 @@ export const SelfCheckoutKiosk: React.FC<SelfCheckoutKioskProps> = ({
             </div>
 
             <div className="flex items-center gap-1.5">
-              <span className="text-[11px] font-bold text-slate-400 px-1 shrink-0 w-12">
+              <span className="text-xs font-black text-slate-800 px-0.5 shrink-0 w-14">
                 +10 pz
               </span>
               <div className="flex-1 grid grid-cols-6 gap-1">
@@ -428,10 +428,10 @@ export const SelfCheckoutKiosk: React.FC<SelfCheckoutKioskProps> = ({
                         playBeep(760, 'sine', 0.03);
                         setSelectedMultiplier(num);
                       }}
-                      className={`h-9 rounded-lg font-black text-sm tabular-nums transition-all cursor-pointer active:scale-95 ${
+                      className={`h-10 sm:h-11 rounded-lg font-black text-lg sm:text-xl tabular-nums transition-all cursor-pointer active:scale-95 ${
                         isSelected
-                          ? 'bg-[#D95D39] text-white shadow-xs'
-                          : 'bg-[#FAF8F6] text-[#2C1810] border border-[#E5E1DA] hover:bg-[#FFF5F0]'
+                          ? 'bg-[#D95D39] text-white border-2 border-[#A83C1E] shadow-xs'
+                          : 'bg-[#FAF8F6] text-black border-2 border-[#C8C0B4] hover:bg-[#FFF5F0] hover:border-[#D95D39]'
                       }`}
                     >
                       {num}
@@ -447,15 +447,15 @@ export const SelfCheckoutKiosk: React.FC<SelfCheckoutKioskProps> = ({
                       !ALL_PRESET_PIECES.has(selectedMultiplier) ? selectedMultiplier : undefined
                     )
                   }
-                  className={`h-9 rounded-lg font-black text-sm tabular-nums transition-all cursor-pointer active:scale-95 inline-flex items-center justify-center gap-1 ${
+                  className={`h-10 sm:h-11 rounded-lg font-black text-base sm:text-lg tabular-nums transition-all cursor-pointer active:scale-95 inline-flex items-center justify-center gap-1 ${
                     !ALL_PRESET_PIECES.has(selectedMultiplier)
-                      ? 'bg-[#D95D39] text-white shadow-xs'
-                      : 'bg-[#2C1810] text-white hover:bg-[#43261A]'
+                      ? 'bg-[#D95D39] text-white border-2 border-[#A83C1E] shadow-xs'
+                      : 'bg-black text-white hover:bg-neutral-800'
                   }`}
                   title="Escribir cantidad manual de piezas"
                 >
-                  <Plus className="w-4 h-4" />
-                  {!ALL_PRESET_PIECES.has(selectedMultiplier) ? selectedMultiplier : 'Manual'}
+                  <Plus className="w-5 h-5 stroke-[3]" />
+                  {!ALL_PRESET_PIECES.has(selectedMultiplier) ? selectedMultiplier : 'Más'}
                 </button>
               </div>
             </div>
@@ -472,37 +472,37 @@ export const SelfCheckoutKiosk: React.FC<SelfCheckoutKioskProps> = ({
                   key={product.id}
                   type="button"
                   onClick={() => handleAddProduct(product)}
-                  className={`relative rounded-2xl border p-3 sm:p-3.5 text-left flex flex-col justify-between transition-all cursor-pointer active:scale-[0.98] ${
+                  className={`relative rounded-2xl border-2 p-3 sm:p-3.5 text-left flex flex-col justify-between transition-all cursor-pointer active:scale-[0.98] ${
                     countInCart > 0
-                      ? 'bg-[#FFF7F3] border-[#D95D39] ring-1 ring-[#D95D39]/40 shadow-xs'
-                      : 'bg-white border-[#E5E1DA] hover:border-[#D95D39]/60 hover:bg-[#FFFDFB]'
+                      ? 'bg-[#FFF5EF] border-[#D95D39] ring-1 ring-[#D95D39]/40 shadow-xs'
+                      : 'bg-white border-[#D6CEC2] hover:border-[#D95D39] hover:bg-[#FFFDFB]'
                   }`}
                 >
                   {/* Barra superior de acento sutil */}
                   <div className="flex items-start justify-between gap-2 w-full">
                     <span
-                      className={`w-7 h-1.5 rounded-full mt-1 ${
-                        isSalado ? 'bg-amber-500' : 'bg-[#D95D39]'
+                      className={`w-8 h-1.5 rounded-full mt-1 ${
+                        isSalado ? 'bg-amber-600' : 'bg-[#D95D39]'
                       }`}
                     />
                     {countInCart > 0 && (
-                      <span className="min-w-7 h-7 px-2 rounded-lg bg-[#D95D39] text-white text-sm font-black tabular-nums inline-flex items-center justify-center">
+                      <span className="min-w-9 h-9 px-2.5 rounded-lg bg-[#D95D39] text-white text-lg font-black tabular-nums inline-flex items-center justify-center">
                         ×{countInCart}
                       </span>
                     )}
                   </div>
 
-                  {/* Nombre y precio limpios */}
+                  {/* Nombre y precio en alto contraste */}
                   <div className="mt-auto">
-                    <div className="text-base sm:text-lg font-extrabold text-[#2C1810] leading-tight">
+                    <div className="text-base sm:text-lg font-black text-black leading-tight">
                       {product.name}
                     </div>
-                    <div className="mt-1 flex items-baseline justify-between">
-                      <span className="text-2xl sm:text-3xl font-black tabular-nums text-[#D95D39]">
+                    <div className="mt-1 flex items-baseline justify-between gap-1">
+                      <span className="text-3xl sm:text-4xl font-black tabular-nums text-black tracking-tight">
                         ${product.price}
                       </span>
                       {selectedMultiplier > 1 && (
-                        <span className="text-xs font-extrabold tabular-nums text-slate-500">
+                        <span className="text-sm font-black tabular-nums text-[#C1431E]">
                           +{selectedMultiplier} pz
                         </span>
                       )}
@@ -515,12 +515,12 @@ export const SelfCheckoutKiosk: React.FC<SelfCheckoutKioskProps> = ({
         </section>
 
         {/* Columna derecha: Ticket compacto + Pagar con Tarjeta */}
-        <aside className="col-span-12 md:col-span-4 flex flex-col min-h-0 bg-white border border-[#E5E1DA] rounded-2xl overflow-hidden">
+        <aside className="col-span-12 md:col-span-4 flex flex-col min-h-0 bg-white border-2 border-[#D6CEC2] rounded-2xl overflow-hidden">
           {/* Header del pedido */}
-          <div className="shrink-0 px-3.5 py-2.5 border-b border-[#EFECE6] flex items-center justify-between">
+          <div className="shrink-0 px-3.5 py-2.5 border-b border-[#E5DFD5] flex items-center justify-between">
             <div className="flex items-baseline gap-2">
-              <h2 className="text-base font-black text-[#2C1810]">Tu pedido</h2>
-              <span className="text-xs font-bold tabular-nums text-slate-500">
+              <h2 className="text-lg font-black text-black">Tu pedido</h2>
+              <span className="text-sm font-black tabular-nums text-black">
                 {totalPieces} {totalPieces === 1 ? 'pz' : 'pzs'}
               </span>
             </div>
@@ -529,7 +529,7 @@ export const SelfCheckoutKiosk: React.FC<SelfCheckoutKioskProps> = ({
               <button
                 type="button"
                 onClick={handleClearCart}
-                className="h-8 px-2.5 rounded-lg text-xs font-bold text-slate-500 hover:text-red-600 hover:bg-red-50 inline-flex items-center gap-1 transition-colors cursor-pointer"
+                className="h-8 px-2.5 rounded-lg text-xs font-extrabold text-slate-700 hover:text-red-700 hover:bg-red-50 inline-flex items-center gap-1 transition-colors cursor-pointer"
               >
                 <Trash2 className="w-3.5 h-3.5" />
                 Limpiar
@@ -542,22 +542,22 @@ export const SelfCheckoutKiosk: React.FC<SelfCheckoutKioskProps> = ({
             {cart.length === 0 ? (
               <div className="h-full flex flex-col items-center justify-center text-center px-3 gap-2">
                 <SmilingBolillito size="md" />
-                <p className="text-sm font-bold text-slate-700">
+                <p className="text-base font-black text-black">
                   Elige tu pan y las piezas
                 </p>
               </div>
             ) : (
-              <ul className="divide-y divide-[#F1EDE7]">
+              <ul className="divide-y divide-[#E9E3DA]">
                 {cart.map((item) => (
                   <li
                     key={item.id}
                     className="py-1.5 px-1 flex items-center justify-between gap-2"
                   >
                     <div className="min-w-0 flex-1">
-                      <div className="text-sm font-bold text-[#2C1810] truncate leading-tight">
+                      <div className="text-sm sm:text-base font-black text-black truncate leading-tight">
                         {item.name}
                       </div>
-                      <div className="text-xs font-semibold tabular-nums text-slate-500">
+                      <div className="text-xs font-bold tabular-nums text-slate-700">
                         ${item.price} c/u
                       </div>
                     </div>
@@ -566,17 +566,17 @@ export const SelfCheckoutKiosk: React.FC<SelfCheckoutKioskProps> = ({
                       <button
                         type="button"
                         onClick={() => handleUpdateQty(item.productId || '', -1)}
-                        className="w-8 h-8 rounded-lg bg-[#F5F2EC] hover:bg-[#EAE4DC] text-[#2C1810] flex items-center justify-center transition-colors cursor-pointer"
+                        className="w-9 h-9 rounded-lg bg-[#F5F2EC] hover:bg-[#EAE4DC] border border-[#CFC7BC] text-black flex items-center justify-center transition-colors cursor-pointer"
                         aria-label={`Quitar uno de ${item.name}`}
                       >
-                        <Minus className="w-3.5 h-3.5" />
+                        <Minus className="w-4 h-4 stroke-[3]" />
                       </button>
                       <button
                         type="button"
                         onClick={() =>
                           openCustomQtyModal(item.productId || null, item.name, item.quantity)
                         }
-                        className="min-w-8 h-8 px-1.5 rounded-lg text-center text-sm font-black tabular-nums text-[#2C1810] hover:bg-[#FFF5F0] hover:text-[#D95D39] transition-colors cursor-pointer"
+                        className="min-w-9 h-9 px-1.5 rounded-lg text-center text-lg font-black tabular-nums text-black hover:bg-[#FFF5F0] hover:text-[#D95D39] transition-colors cursor-pointer"
                         title="Tocar para cambiar cantidad manual"
                       >
                         {item.quantity}
@@ -584,14 +584,14 @@ export const SelfCheckoutKiosk: React.FC<SelfCheckoutKioskProps> = ({
                       <button
                         type="button"
                         onClick={() => handleUpdateQty(item.productId || '', 1)}
-                        className="w-8 h-8 rounded-lg bg-[#F5F2EC] hover:bg-[#EAE4DC] text-[#2C1810] flex items-center justify-center transition-colors cursor-pointer"
+                        className="w-9 h-9 rounded-lg bg-[#F5F2EC] hover:bg-[#EAE4DC] border border-[#CFC7BC] text-black flex items-center justify-center transition-colors cursor-pointer"
                         aria-label={`Agregar uno de ${item.name}`}
                       >
-                        <Plus className="w-3.5 h-3.5" />
+                        <Plus className="w-4 h-4 stroke-[3]" />
                       </button>
                     </div>
 
-                    <div className="w-16 text-right text-sm font-black tabular-nums text-[#2C1810] shrink-0">
+                    <div className="w-18 text-right text-base sm:text-lg font-black tabular-nums text-black shrink-0">
                       ${item.total}
                     </div>
                   </li>
@@ -601,12 +601,12 @@ export const SelfCheckoutKiosk: React.FC<SelfCheckoutKioskProps> = ({
           </div>
 
           {/* Total + Botón único de pago con tarjeta */}
-          <div className="shrink-0 p-3 border-t border-[#EFECE6] bg-[#FFFDFB] space-y-2.5">
+          <div className="shrink-0 p-3 border-t border-[#E5DFD5] bg-[#FFFDFB] space-y-2.5">
             <div className="flex items-baseline justify-between">
-              <span className="text-sm font-extrabold uppercase tracking-wide text-slate-500">
+              <span className="text-base font-black uppercase tracking-wide text-black">
                 Total
               </span>
-              <span className="text-3xl font-black tabular-nums text-[#2C1810]">
+              <span className="text-4xl font-black tabular-nums text-black">
                 ${totalAmount.toFixed(2)}
               </span>
             </div>
@@ -615,18 +615,18 @@ export const SelfCheckoutKiosk: React.FC<SelfCheckoutKioskProps> = ({
               type="button"
               onClick={handleStartPayment}
               disabled={cart.length === 0}
-              className="w-full h-14 rounded-xl bg-[#D95D39] hover:bg-[#C14D2A] disabled:bg-slate-300 disabled:text-slate-500 text-white font-black text-lg flex items-center justify-center gap-2.5 shadow-sm transition-all cursor-pointer disabled:cursor-not-allowed active:scale-[0.99]"
+              className="w-full h-14 rounded-xl bg-[#D95D39] hover:bg-[#C14D2A] disabled:bg-slate-300 disabled:text-slate-600 text-white font-black text-xl flex items-center justify-center gap-2.5 shadow-sm transition-all cursor-pointer disabled:cursor-not-allowed active:scale-[0.99]"
             >
-              <CreditCard className="w-5 h-5" />
+              <CreditCard className="w-6 h-6" />
               Pagar con Tarjeta
             </button>
 
-            <div className="flex items-center justify-between text-[11px] font-semibold text-slate-500 px-0.5">
+            <div className="flex items-center justify-between text-xs font-bold text-slate-700 px-0.5">
               <span>Solo pago con tarjeta · Clip</span>
               {!standalone && clipStatus && (
                 <span
                   className={
-                    clipStatus.configured ? 'text-emerald-700 font-bold' : 'text-amber-700 font-bold'
+                    clipStatus.configured ? 'text-emerald-700 font-black' : 'text-amber-800 font-black'
                   }
                 >
                   {clipStatus.configured ? 'Clip activa' : 'Pendiente credenciales'}
@@ -676,9 +676,9 @@ export const SelfCheckoutKiosk: React.FC<SelfCheckoutKioskProps> = ({
             </div>
 
             <div className="p-4 space-y-3">
-              <div className="h-14 rounded-xl bg-[#FAF8F6] border border-[#E5E1DA] px-4 flex items-center justify-between">
-                <span className="text-xs font-bold uppercase text-slate-400">Piezas</span>
-                <span className="text-3xl font-black tabular-nums text-[#2C1810]">
+              <div className="h-16 rounded-xl bg-[#FAF8F6] border-2 border-[#C8C0B4] px-4 flex items-center justify-between">
+                <span className="text-sm font-black uppercase text-black">Piezas</span>
+                <span className="text-4xl font-black tabular-nums text-black">
                   {customQtyModal.value || '0'}
                 </span>
               </div>
@@ -689,7 +689,7 @@ export const SelfCheckoutKiosk: React.FC<SelfCheckoutKioskProps> = ({
                     key={digit}
                     type="button"
                     onClick={() => handleCustomQtyDigit(digit)}
-                    className="h-12 rounded-xl bg-[#FAF8F6] hover:bg-[#FFF5F0] border border-[#E5E1DA] text-xl font-black tabular-nums text-[#2C1810] active:scale-95 transition-all cursor-pointer"
+                    className="h-14 rounded-xl bg-[#FAF8F6] hover:bg-[#FFF5F0] border-2 border-[#C8C0B4] text-3xl font-black tabular-nums text-black active:scale-95 transition-all cursor-pointer"
                   >
                     {digit}
                   </button>
@@ -697,24 +697,24 @@ export const SelfCheckoutKiosk: React.FC<SelfCheckoutKioskProps> = ({
                 <button
                   type="button"
                   onClick={() => setCustomQtyModal((prev) => ({ ...prev, value: '' }))}
-                  className="h-12 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs font-extrabold text-slate-600 active:scale-95 transition-all cursor-pointer"
+                  className="h-14 rounded-xl bg-slate-200 hover:bg-slate-300 text-sm font-black text-black active:scale-95 transition-all cursor-pointer"
                 >
                   Borrar
                 </button>
                 <button
                   type="button"
                   onClick={() => handleCustomQtyDigit('0')}
-                  className="h-12 rounded-xl bg-[#FAF8F6] hover:bg-[#FFF5F0] border border-[#E5E1DA] text-xl font-black tabular-nums text-[#2C1810] active:scale-95 transition-all cursor-pointer"
+                  className="h-14 rounded-xl bg-[#FAF8F6] hover:bg-[#FFF5F0] border-2 border-[#C8C0B4] text-3xl font-black tabular-nums text-black active:scale-95 transition-all cursor-pointer"
                 >
                   0
                 </button>
                 <button
                   type="button"
                   onClick={handleCustomQtyBackspace}
-                  className="h-12 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 flex items-center justify-center active:scale-95 transition-all cursor-pointer"
+                  className="h-14 rounded-xl bg-slate-200 hover:bg-slate-300 text-black flex items-center justify-center active:scale-95 transition-all cursor-pointer"
                   aria-label="Borrar último dígito"
                 >
-                  <Delete className="w-5 h-5" />
+                  <Delete className="w-6 h-6 stroke-[2.5]" />
                 </button>
               </div>
 
@@ -722,7 +722,7 @@ export const SelfCheckoutKiosk: React.FC<SelfCheckoutKioskProps> = ({
                 type="button"
                 onClick={handleApplyCustomQty}
                 disabled={!customQtyModal.value || parseInt(customQtyModal.value, 10) <= 0}
-                className="w-full h-12 rounded-xl bg-[#D95D39] hover:bg-[#C14D2A] disabled:bg-slate-300 disabled:text-slate-500 text-white font-black text-base transition-colors cursor-pointer disabled:cursor-not-allowed"
+                className="w-full h-14 rounded-xl bg-[#D95D39] hover:bg-[#C14D2A] disabled:bg-slate-300 disabled:text-slate-600 text-white font-black text-xl transition-colors cursor-pointer disabled:cursor-not-allowed"
               >
                 Usar {customQtyModal.value || '0'} piezas
               </button>

@@ -26,6 +26,7 @@ import {
   BaguetteSlotProduction,
   BakerBaguetteTicketPayload,
   buildBakerBaguetteText,
+  formatBaguetteOrderNumber,
   formatHourLabel12,
   getBranchDisplayName,
   printBakerBaguetteTicket,
@@ -191,6 +192,7 @@ export const BaguetteOrdersManager: React.FC<BaguetteOrdersManagerProps> = ({
   const [formError, setFormError] = useState<string>('');
   const [toastNotice, setToastNotice] = useState<string>('');
   const [copiedBakerText, setCopiedBakerText] = useState<boolean>(false);
+  const [lastSavedOrder, setLastSavedOrder] = useState<BakeryOrder | null>(null);
 
   // Filtros de la lista de pedidos y matriz de acumulados
   const [searchQuery, setSearchQuery] = useState<string>('');
@@ -390,8 +392,7 @@ export const BaguetteOrdersManager: React.FC<BaguetteOrdersManagerProps> = ({
     if (keepHour) setSelectedHour(keepHour);
   };
 
-  const handleSubmitOrder = (e: React.FormEvent) => {
-    e.preventDefault();
+  const saveCurrentOrder = (andPrintCustomerTicket = false) => {
     const cleanName = customerName.trim();
     if (!cleanName) {
       setFormError('Escribe el nombre del cliente.');
@@ -440,18 +441,24 @@ export const BaguetteOrdersManager: React.FC<BaguetteOrdersManagerProps> = ({
           notes: notes.trim() || undefined
         };
         onUpdateOrder(updated);
+        setLastSavedOrder(updated);
         playCashSound();
-        showToast(`Pedido #${extractOrderNumber(updated)} actualizado (${formTotalPieces} baguettes)`);
+        const paddedNum = formatBaguetteOrderNumber(extractOrderNumber(updated));
+        showToast(`Pedido #${paddedNum} actualizado (${formTotalPieces} baguettes)`);
+        if (andPrintCustomerTicket) {
+          printCustomerBaguetteTicket(updated, settings);
+        }
         resetForm();
         return;
       }
     }
 
     const assignedNumber = nextOrderNumber;
+    const paddedNumber = formatBaguetteOrderNumber(assignedNumber);
     const branchCode = selectedBranch === 'zakia' ? 'ZAK' : 'REF';
     const newOrder: BakeryOrder = {
       id: `bag_${selectedDate}_${selectedBranch}_${assignedNumber}_${Date.now()}`,
-      folio: `BAG-${branchCode}-${String(assignedNumber).padStart(2, '0')}`,
+      folio: `BAG-${branchCode}-${paddedNumber}`,
       baguetteOrderNumber: assignedNumber,
       branch: selectedBranch,
       origin: 'pedidos_baguettes',
@@ -473,10 +480,14 @@ export const BaguetteOrdersManager: React.FC<BaguetteOrdersManagerProps> = ({
     };
 
     onSaveOrder(newOrder);
+    setLastSavedOrder(newOrder);
     playCashSound();
     showToast(
-      `Pedido #${assignedNumber} guardado · ${cleanName} (${formTotalPieces} baguettes para las ${formatHourLabel12(selectedHour)})`
+      `Pedido #${paddedNumber} guardado · ${cleanName} (${formTotalPieces} baguettes para las ${formatHourLabel12(selectedHour)})`
     );
+    if (andPrintCustomerTicket) {
+      printCustomerBaguetteTicket(newOrder, settings);
+    }
 
     // Si este horario se llenó exactamente al llegar al límite de la sucursal, mover al siguiente horario disponible
     const willBeFull = currentSlotInfo.used + formTotalPieces >= branchMaxPerHour;
@@ -488,6 +499,11 @@ export const BaguetteOrdersManager: React.FC<BaguetteOrdersManagerProps> = ({
     } else {
       resetForm(selectedHour);
     }
+  };
+
+  const handleSubmitOrder = (e: React.FormEvent) => {
+    e.preventDefault();
+    saveCurrentOrder(false);
   };
 
   const handleStartEdit = (order: BakeryOrder) => {
@@ -549,9 +565,16 @@ export const BaguetteOrdersManager: React.FC<BaguetteOrdersManagerProps> = ({
       }
       if (q) {
         const numStr = String(extractOrderNumber(order));
+        const paddedStr = formatBaguetteOrderNumber(extractOrderNumber(order));
         const matchName = (order.customerName || '').toLowerCase().includes(q);
         const matchPhone = (order.customerPhone || '').toLowerCase().includes(q);
-        const matchNum = numStr === q || `pedido ${numStr}`.includes(q) || `#${numStr}`.includes(q);
+        const matchNum =
+          numStr === q ||
+          paddedStr.includes(q) ||
+          `pedido ${numStr}`.includes(q) ||
+          `pedido ${paddedStr}`.includes(q) ||
+          `#${numStr}`.includes(q) ||
+          `#${paddedStr}`.includes(q);
         const matchFlavor = (order.items || []).some(it => (it.name || '').toLowerCase().includes(q));
         if (!matchName && !matchPhone && !matchNum && !matchFlavor) return false;
       }
@@ -827,7 +850,9 @@ export const BaguetteOrdersManager: React.FC<BaguetteOrdersManagerProps> = ({
 
   const handleWhatsAppCustomerTicket = (order: BakeryOrder) => {
     const orderNum = extractOrderNumber(order);
+    const paddedNum = formatBaguetteOrderNumber(orderNum);
     const totalPzs = getOrderTotalPieces(order);
+    const refugioPhone = (settings.phone || '442 816 3291').trim();
     const itemsText = (order.items || [])
       .filter(it => (Number(it.quantity) || 0) > 0)
       .map(it => `• ${it.name}: ${it.quantity} pzs`)
@@ -835,15 +860,17 @@ export const BaguetteOrdersManager: React.FC<BaguetteOrdersManagerProps> = ({
 
     const msg = [
       `*PANADERÍA SANTA FÉ — ${getBranchDisplayName(order.branch).toUpperCase()}*`,
-      `*Pedido de Baguettes #${orderNum}*`,
+      `Tel. El Refugio: ${refugioPhone}`,
+      `*Pedido de Baguettes #${paddedNum}*`,
       `Cliente: ${order.customerName}`,
       `Fecha de recolección: ${formatFriendlyDateEs(order.deliveryDate)}`,
-      `Horario: ${formatHourLabel12(order.deliveryTime)}`,
+      `Hora de recolección: *${formatHourLabel12(order.deliveryTime)}*`,
       `--------------------------------`,
       itemsText,
       `*Total: ${totalPzs} baguettes*`,
       order.notes ? `Nota: ${order.notes}` : '',
-      `Presenta tu número de pedido (#${orderNum}) al recoger.`
+      `Por favor, pase a recoger su pedido a tiempo en el horario indicado (presentando el #${paddedNum}).`,
+      `¡Gracias por su preferencia y felices fiestas!`
     ]
       .filter(Boolean)
       .join('\n');
@@ -1046,10 +1073,10 @@ export const BaguetteOrdersManager: React.FC<BaguetteOrdersManagerProps> = ({
           {/* Título claro del pedido activo */}
           <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-slate-100">
             <div>
-              <h2 className="text-lg sm:text-xl font-bold text-slate-900 tracking-tight">
+              <h2 className="text-lg sm:text-xl font-bold text-slate-900 tracking-tight font-mono">
                 {editingOrderId
-                  ? `Editando Pedido #${extractOrderNumber(allBaguetteOrders.find(o => o.id === editingOrderId) || ({} as BakeryOrder))}`
-                  : `Nuevo Pedido #${nextOrderNumber}`}
+                  ? `Editando Pedido #${formatBaguetteOrderNumber(extractOrderNumber(allBaguetteOrders.find(o => o.id === editingOrderId) || ({} as BakeryOrder)))}`
+                  : `Nuevo Pedido #${formatBaguetteOrderNumber(nextOrderNumber)}`}
               </h2>
               <p className="text-xs sm:text-sm text-slate-500 mt-0.5 tabular-nums">
                 Centro: <strong className="text-slate-800">{getBranchDisplayName(selectedBranch)}</strong>
@@ -1313,7 +1340,7 @@ export const BaguetteOrdersManager: React.FC<BaguetteOrdersManagerProps> = ({
             <div className="px-4 py-3 rounded-xl bg-[#FAF8F6] border border-slate-200 flex flex-wrap items-center justify-between gap-2 text-sm">
               <div className="text-slate-700">
                 <strong className="text-slate-950">
-                  {customerName.trim() || `Pedido #${nextOrderNumber}`}
+                  {customerName.trim() || `Pedido #${formatBaguetteOrderNumber(nextOrderNumber)}`}
                 </strong>
                 <span className="mx-1.5 text-slate-400">·</span>
                 <strong className="font-mono text-slate-900">{formatHourLabel12(selectedHour)}</strong>
@@ -1331,8 +1358,8 @@ export const BaguetteOrdersManager: React.FC<BaguetteOrdersManagerProps> = ({
             </div>
           )}
 
-          {/* Nota opcional + Botón guardar */}
-          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 pt-1">
+          {/* Nota opcional + Botones guardar e imprimir ticket del cliente */}
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 pt-1">
             <input
               type="text"
               value={notes}
@@ -1342,16 +1369,70 @@ export const BaguetteOrdersManager: React.FC<BaguetteOrdersManagerProps> = ({
             />
 
             <button
+              id="bag-save-and-print-btn"
+              type="button"
+              disabled={exceedsSelectedSlot || formTotalPieces === 0}
+              onClick={() => saveCurrentOrder(true)}
+              className="min-h-[48px] px-5 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:bg-slate-300 disabled:cursor-not-allowed text-white text-sm sm:text-base font-bold transition-colors cursor-pointer whitespace-nowrap inline-flex items-center justify-center gap-2"
+            >
+              <Printer className="w-4 h-4" />
+              <span>
+                {editingOrderId
+                  ? 'Guardar e Imprimir Ticket'
+                  : `Guardar e Imprimir #${formatBaguetteOrderNumber(nextOrderNumber)}`}
+              </span>
+            </button>
+
+            <button
               id="bag-save-order-btn"
               type="submit"
               disabled={exceedsSelectedSlot || formTotalPieces === 0}
-              className="min-h-[48px] px-6 rounded-xl bg-[#D95D39] hover:bg-[#c44e2c] disabled:bg-slate-300 disabled:cursor-not-allowed text-white text-sm sm:text-base font-bold transition-colors cursor-pointer whitespace-nowrap"
+              className="min-h-[48px] px-5 rounded-xl bg-[#D95D39] hover:bg-[#c44e2c] disabled:bg-slate-300 disabled:cursor-not-allowed text-white text-sm sm:text-base font-bold transition-colors cursor-pointer whitespace-nowrap"
             >
               {editingOrderId
-                ? `Guardar cambios (${formTotalPieces} pzs)`
-                : `Guardar Pedido #${nextOrderNumber}${formTotalPieces > 0 ? ` (${formTotalPieces} pzs)` : ''}`}
+                ? `Solo guardar (${formTotalPieces} pzs)`
+                : `Solo guardar #${formatBaguetteOrderNumber(nextOrderNumber)}`}
             </button>
           </div>
+
+          {lastSavedOrder && (
+            <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 flex flex-wrap items-center justify-between gap-2.5">
+              <div className="text-xs sm:text-sm text-emerald-950">
+                <span className="font-mono font-black">
+                  Pedido #{formatBaguetteOrderNumber(extractOrderNumber(lastSavedOrder))}
+                </span>{' '}
+                · <strong>{lastSavedOrder.customerName}</strong> ·{' '}
+                <strong className="font-mono">{formatHourLabel12(lastSavedOrder.deliveryTime)}</strong>{' '}
+                ({getOrderTotalPieces(lastSavedOrder)} baguettes)
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => printCustomerBaguetteTicket(lastSavedOrder, settings)}
+                  className="px-3.5 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                  <span>Imprimir Ticket Cliente</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleWhatsAppCustomerTicket(lastSavedOrder)}
+                  className="px-3 py-2 rounded-lg border border-emerald-300 bg-white hover:bg-emerald-100 text-emerald-800 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                >
+                  <MessageCircle className="w-3.5 h-3.5" />
+                  <span>WhatsApp</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLastSavedOrder(null)}
+                  className="p-1.5 rounded-lg text-emerald-700 hover:bg-emerald-100 cursor-pointer"
+                  aria-label="Ocultar aviso"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+          )}
 
           {formError && (
             <p className="text-xs sm:text-sm font-semibold text-rose-700 bg-rose-50 border border-rose-200 rounded-xl px-4 py-2.5">
@@ -1786,13 +1867,14 @@ export const BaguetteOrdersManager: React.FC<BaguetteOrdersManagerProps> = ({
                 : 'Ningún pedido coincide con los filtros seleccionados.'}
             </p>
             <p className="text-xs text-slate-500">
-              Registra el primer pedido arriba y se le asignará automáticamente el <strong>Pedido #{nextOrderNumber}</strong>.
+              Registra el primer pedido arriba y se le asignará automáticamente el <strong>Pedido #{formatBaguetteOrderNumber(nextOrderNumber)}</strong>.
             </p>
           </div>
         ) : (
           <div className="divide-y divide-slate-100">
             {filteredBranchOrders.map(order => {
               const orderNum = extractOrderNumber(order);
+              const paddedOrderNum = formatBaguetteOrderNumber(orderNum);
               const totalPzs = getOrderTotalPieces(order);
               const statusLabel =
                 order.deliveryStatus === 'entregado'
@@ -1815,7 +1897,7 @@ export const BaguetteOrdersManager: React.FC<BaguetteOrdersManagerProps> = ({
                   <div className="min-w-0 space-y-1">
                     <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
                       <span className="font-mono tabular-nums text-sm font-bold text-[#D95D39]">
-                        Pedido #{orderNum}
+                        Pedido #{paddedOrderNum}
                       </span>
                       <span className="text-slate-300" aria-hidden="true">·</span>
                       <span className="text-sm font-bold text-slate-900 truncate">
@@ -1866,11 +1948,12 @@ export const BaguetteOrdersManager: React.FC<BaguetteOrdersManagerProps> = ({
                     <button
                       type="button"
                       onClick={() => printCustomerBaguetteTicket(order, settings)}
-                      className="p-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 cursor-pointer"
-                      title={`Imprimir comprobante Pedido #${orderNum}`}
-                      aria-label={`Imprimir comprobante Pedido #${orderNum}`}
+                      className="px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                      title={`Imprimir ticket cliente Pedido #${paddedOrderNum}`}
+                      aria-label={`Imprimir ticket cliente Pedido #${paddedOrderNum}`}
                     >
                       <Printer className="w-3.5 h-3.5" />
+                      <span>Ticket</span>
                     </button>
 
                     <button
