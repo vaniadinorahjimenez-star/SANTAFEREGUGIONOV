@@ -9,6 +9,7 @@ import {
   Copy,
   Delete,
   X,
+  ShoppingBag,
 } from 'lucide-react';
 import { BranchId, SaleTicket, TicketItem } from '../../types';
 import {
@@ -28,23 +29,87 @@ export interface SelfCheckoutProduct {
   id: string;
   name: string;
   price: number;
-  group: 'salado' | 'dulce';
+  emoji: string;
+  cardTheme: string;
+  iconBg: string;
 }
 
 export const SELF_CHECKOUT_PRODUCTS: SelfCheckoutProduct[] = [
-  { id: 'sc_bolillo', name: 'Bolillo', price: 5, group: 'salado' },
-  { id: 'sc_baguette_25', name: 'Baguette 25 cm', price: 25, group: 'salado' },
-  { id: 'sc_baguette_50', name: 'Baguette 50 cm', price: 50, group: 'salado' },
-  { id: 'sc_rosca_mini', name: 'Rosca Mini', price: 50, group: 'dulce' },
-  { id: 'sc_esfera_rellena', name: 'Esfera Rellena', price: 35, group: 'dulce' },
-  { id: 'sc_rosca_caja', name: 'Rosca en Caja', price: 55, group: 'dulce' },
-  { id: 'sc_galletas_mantequilla', name: 'Galletas Mantequilla', price: 65, group: 'dulce' },
-  { id: 'sc_galletas_artesanales', name: 'Galletas Artesanales', price: 65, group: 'dulce' },
+  {
+    id: 'sc_bolillo',
+    name: 'Bolillo',
+    price: 5,
+    emoji: '🥖',
+    cardTheme: 'bg-gradient-to-br from-amber-50 to-amber-100/90 border-amber-400 hover:border-amber-500',
+    iconBg: 'bg-amber-200/80 border-amber-300',
+  },
+  {
+    id: 'sc_baguette_25',
+    name: 'Baguette 25 cm',
+    price: 25,
+    emoji: '🥖',
+    cardTheme: 'bg-gradient-to-br from-orange-50 to-orange-100/90 border-orange-400 hover:border-orange-500',
+    iconBg: 'bg-orange-200/80 border-orange-300',
+  },
+  {
+    id: 'sc_baguette_50',
+    name: 'Baguette 50 cm',
+    price: 50,
+    emoji: '🥖',
+    cardTheme: 'bg-gradient-to-br from-red-50 to-orange-100/90 border-red-300 hover:border-red-500',
+    iconBg: 'bg-red-200/75 border-red-300',
+  },
+  {
+    id: 'sc_rosca_mini',
+    name: 'Rosca Mini',
+    price: 50,
+    emoji: '🍩',
+    cardTheme: 'bg-gradient-to-br from-rose-50 to-pink-100/90 border-rose-300 hover:border-rose-500',
+    iconBg: 'bg-rose-200/80 border-rose-300',
+  },
+  {
+    id: 'sc_esfera_rellena',
+    name: 'Esfera Rellena',
+    price: 35,
+    emoji: '🎄',
+    cardTheme: 'bg-gradient-to-br from-emerald-50 to-teal-100/85 border-emerald-400 hover:border-emerald-500',
+    iconBg: 'bg-emerald-200/80 border-emerald-300',
+  },
+  {
+    id: 'sc_rosca_caja',
+    name: 'Rosca en Caja',
+    price: 55,
+    emoji: '🎁',
+    cardTheme: 'bg-gradient-to-br from-sky-50 to-cyan-100/85 border-sky-400 hover:border-sky-500',
+    iconBg: 'bg-sky-200/80 border-sky-300',
+  },
+  {
+    id: 'sc_galletas_mantequilla',
+    name: 'Galletas Mantequilla',
+    price: 65,
+    emoji: '🍪',
+    cardTheme: 'bg-gradient-to-br from-yellow-50 to-amber-100/90 border-yellow-400 hover:border-yellow-500',
+    iconBg: 'bg-yellow-200/85 border-yellow-300',
+  },
+  {
+    id: 'sc_galletas_artesanales',
+    name: 'Galletas Artesanales',
+    price: 65,
+    emoji: '🥨',
+    cardTheme: 'bg-gradient-to-br from-violet-50 to-purple-100/85 border-violet-300 hover:border-violet-500',
+    iconBg: 'bg-violet-200/80 border-violet-300',
+  },
 ];
 
 const QUICK_PIECES = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
-const QUICK_LARGE_PIECES = [15, 20, 30, 40, 50];
-const ALL_PRESET_PIECES = new Set([...QUICK_PIECES, ...QUICK_LARGE_PIECES]);
+const QUICK_LARGE_PIECES: Array<{ value: number; theme: string }> = [
+  { value: 15, theme: 'bg-amber-50 hover:bg-amber-100 border-amber-400' },
+  { value: 20, theme: 'bg-emerald-50 hover:bg-emerald-100 border-emerald-400' },
+  { value: 30, theme: 'bg-sky-50 hover:bg-sky-100 border-sky-400' },
+  { value: 40, theme: 'bg-rose-50 hover:bg-rose-100 border-rose-400' },
+  { value: 50, theme: 'bg-violet-50 hover:bg-violet-100 border-violet-400' },
+];
+const ALL_PRESET_PIECES = new Set([...QUICK_PIECES, ...QUICK_LARGE_PIECES.map((x) => x.value)]);
 
 interface SelfCheckoutKioskProps {
   branch: BranchId;
@@ -120,6 +185,14 @@ export const SelfCheckoutKiosk: React.FC<SelfCheckoutKioskProps> = ({
     [cart]
   );
 
+  const productEmojiById = useMemo(() => {
+    const map: Record<string, string> = {};
+    for (const p of SELF_CHECKOUT_PRODUCTS) {
+      map[p.id] = p.emoji;
+    }
+    return map;
+  }, []);
+
   const handleAddProduct = (product: SelfCheckoutProduct) => {
     playBeep(880, 'sine', 0.05);
     const qtyToAdd = selectedMultiplier;
@@ -178,7 +251,11 @@ export const SelfCheckoutKiosk: React.FC<SelfCheckoutKioskProps> = ({
     setSelectedMultiplier(1);
   };
 
-  const openCustomQtyModal = (targetProductId: string | null = null, targetProductName?: string, initialVal?: number) => {
+  const openCustomQtyModal = (
+    targetProductId: string | null = null,
+    targetProductName?: string,
+    initialVal?: number
+  ) => {
     playBeep(760, 'sine', 0.03);
     setCustomQtyModal({
       isOpen: true,
@@ -272,7 +349,6 @@ export const SelfCheckoutKiosk: React.FC<SelfCheckoutKioskProps> = ({
 
   const handleClosePaymentModal = () => {
     setIsPaymentOpen(false);
-    // Si ya se guardó o cerró tras aprobación, limpiamos para el siguiente cliente solo si hubo cobro o se reseteó
   };
 
   const handlePaymentCompleteAndReset = (details: {
@@ -299,60 +375,72 @@ export const SelfCheckoutKiosk: React.FC<SelfCheckoutKioskProps> = ({
     } catch {}
   };
 
+  const isZakia = branch === 'zakia';
+
   return (
     <div
       className={`${
-        standalone ? 'h-[100dvh]' : 'h-[calc(100dvh-74px)] rounded-2xl border border-[#E5E1DA]'
-      } w-full bg-[#FAF8F6] text-[#2C1810] flex flex-col overflow-hidden select-none`}
+        standalone ? 'h-[100dvh]' : 'h-[calc(100dvh-74px)] rounded-2xl border-2 border-[#E7D4C4]'
+      } w-full bg-gradient-to-b from-[#FFF8F1] via-[#FAF6F0] to-[#FFF4EA] text-black flex flex-col overflow-hidden select-none`}
     >
-      {/* Cabecera delgada de una sola línea */}
-      <header className="shrink-0 h-13 px-3 sm:px-4 bg-white border-b border-[#E5E1DA] flex items-center justify-between gap-2">
+      {/* Cabecera alegre y colorida estilo Mostrador */}
+      <header className="shrink-0 h-14 px-3 sm:px-4 bg-gradient-to-r from-[#FFF2E6] via-white to-[#FFF2E6] border-b-2 border-[#F0D5C0] flex items-center justify-between gap-2">
         <div className="flex items-center gap-2.5 min-w-0">
-          <SmilingBolillito size="xs" />
-          <h1 className="text-lg sm:text-xl font-black tracking-tight text-[#2C1810] truncate">
-            Autocobro
-          </h1>
-          <span className="hidden sm:inline text-xs font-semibold text-slate-400">·</span>
-          <span className="hidden sm:inline text-xs font-bold text-[#D95D39] truncate">
-            {branch === 'zakia' ? 'Zakia' : 'El Refugio'}
-          </span>
+          <SmilingBolillito size="sm" />
+          <div className="min-w-0">
+            <div className="flex items-center gap-2">
+              <h1 className="text-lg sm:text-xl font-black tracking-tight text-black leading-none truncate">
+                Autocobro
+              </h1>
+              <span
+                className={`px-2 py-0.5 rounded-lg text-xs font-black text-white shrink-0 ${
+                  isZakia ? 'bg-emerald-600' : 'bg-[#D95D39]'
+                }`}
+              >
+                {isZakia ? '🌿 Zakia' : '🥖 El Refugio'}
+              </span>
+            </div>
+            <p className="text-[11px] font-bold text-amber-900/80 leading-tight hidden sm:block">
+              Elige tus piezas, toca tu pan y paga con tarjeta
+            </p>
+          </div>
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
           {!lockedBranch && onChangeBranch && (
-            <div className="inline-flex rounded-lg bg-[#F3EFEA] p-0.5 border border-[#E5E1DA]">
+            <div className="inline-flex rounded-xl bg-amber-100/80 p-0.5 border border-amber-300">
               <button
                 type="button"
                 onClick={() => onChangeBranch('refugio')}
-                className={`px-2.5 py-1 text-xs font-bold rounded-md transition-colors cursor-pointer ${
+                className={`px-2.5 py-1 text-xs font-black rounded-lg transition-colors cursor-pointer ${
                   branch === 'refugio'
-                    ? 'bg-[#D95D39] text-white'
-                    : 'text-slate-600 hover:text-slate-900'
+                    ? 'bg-[#D95D39] text-white shadow-2xs'
+                    : 'text-amber-950 hover:text-black'
                 }`}
               >
-                Refugio
+                🥖 Refugio
               </button>
               <button
                 type="button"
                 onClick={() => onChangeBranch('zakia')}
-                className={`px-2.5 py-1 text-xs font-bold rounded-md transition-colors cursor-pointer ${
+                className={`px-2.5 py-1 text-xs font-black rounded-lg transition-colors cursor-pointer ${
                   branch === 'zakia'
-                    ? 'bg-emerald-600 text-white'
-                    : 'text-slate-600 hover:text-slate-900'
+                    ? 'bg-emerald-600 text-white shadow-2xs'
+                    : 'text-amber-950 hover:text-black'
                 }`}
               >
-                Zakia
+                🌿 Zakia
               </button>
             </div>
           )}
 
           {!standalone && (
-            <div className="hidden md:flex items-center gap-1.5">
+            <div className="hidden sm:flex items-center gap-1.5">
               <button
                 type="button"
                 onClick={handleCopyKioskLink}
-                className="h-8 px-2.5 rounded-lg border border-[#E5E1DA] bg-[#FAF8F6] hover:bg-[#F3EFEA] text-xs font-bold text-slate-700 inline-flex items-center gap-1.5 transition-colors cursor-pointer"
-                title="Copiar enlace directo para tablet de clientes"
+                className="h-8 px-2.5 rounded-lg border border-amber-300 bg-white hover:bg-amber-50 text-xs font-black text-black inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                title="Copiar enlace directo para tableta vertical"
               >
                 {copiedLink ? (
                   <>
@@ -362,32 +450,32 @@ export const SelfCheckoutKiosk: React.FC<SelfCheckoutKioskProps> = ({
                 ) : (
                   <>
                     <Copy className="w-3.5 h-3.5" />
-                    Enlace kiosco
+                    Enlace
                   </>
                 )}
               </button>
               <a
                 href={`?vista=autocobro&sucursal=${branch}`}
-                className="h-8 px-2.5 rounded-lg bg-[#2C1810] hover:bg-[#43261A] text-white text-xs font-bold inline-flex items-center gap-1.5 transition-colors"
-                title="Abrir en pantalla completa para clientes"
+                className="h-8 px-2.5 rounded-lg bg-black hover:bg-neutral-800 text-white text-xs font-black inline-flex items-center gap-1.5 transition-colors"
+                title="Abrir pantalla completa para tableta de clientes"
               >
                 <ExternalLink className="w-3.5 h-3.5" />
-                Pantalla cliente
+                Tableta
               </a>
             </div>
           )}
         </div>
       </header>
 
-      {/* Vista principal única (sin scroll) */}
-      <div className="flex-1 min-h-0 grid grid-cols-12 gap-2.5 sm:gap-3 p-2.5 sm:p-3 overflow-hidden">
-        {/* Columna izquierda: Piezas + Productos */}
-        <section className="col-span-12 md:col-span-8 flex flex-col gap-2.5 min-h-0 overflow-hidden">
-          {/* Selector rápido de número de piezas (1-10, 15-50 y + manual) */}
-          <div className="shrink-0 bg-white border-2 border-[#D6CEC2] rounded-xl px-2.5 py-2 space-y-1.5">
+      {/* Contenedor adaptativo: Vertical para Tableta (portrait) y 2 columnas en horizontal (landscape) — SIEMPRE SIN SCROLL */}
+      <div className="flex-1 min-h-0 flex flex-col landscape:grid landscape:grid-cols-12 gap-2.5 p-2.5 sm:p-3 overflow-hidden">
+        {/* Bloque principal: Piezas + 8 Productos con íconos y colores */}
+        <section className="flex-1 min-h-0 landscape:col-span-8 flex flex-col gap-2.5 overflow-hidden">
+          {/* Paso 1: Selector rápido de número de piezas (1-10, 15-50 y + Más) */}
+          <div className="shrink-0 bg-white border-2 border-amber-300 rounded-2xl px-2.5 py-2 space-y-1.5 shadow-2xs">
             <div className="flex items-center gap-1.5">
-              <span className="text-xs sm:text-sm font-black uppercase tracking-tight text-black px-0.5 shrink-0 w-14">
-                Piezas
+              <span className="text-xs sm:text-sm font-black uppercase tracking-tight text-black shrink-0 w-14 flex items-center gap-1">
+                <span>🔢</span> Pzas
               </span>
               <div className="flex-1 grid grid-cols-10 gap-1">
                 {QUICK_PIECES.map((num) => {
@@ -397,13 +485,13 @@ export const SelfCheckoutKiosk: React.FC<SelfCheckoutKioskProps> = ({
                       key={num}
                       type="button"
                       onClick={() => {
-                        playBeep(760, 'sine', 0.03);
+                        playBeep(520 + num * 30, 'sine', 0.03);
                         setSelectedMultiplier(num);
                       }}
-                      className={`h-11 sm:h-12 rounded-lg font-black text-xl sm:text-2xl tabular-nums transition-all cursor-pointer active:scale-95 ${
+                      className={`h-11 sm:h-12 rounded-xl font-black text-xl sm:text-2xl tabular-nums transition-all cursor-pointer active:scale-95 ${
                         isSelected
-                          ? 'bg-[#D95D39] text-white border-2 border-[#A83C1E] shadow-xs'
-                          : 'bg-[#FAF8F6] text-black border-2 border-[#C8C0B4] hover:bg-[#FFF5F0] hover:border-[#D95D39]'
+                          ? 'bg-[#D95D39] text-white border-2 border-[#9E3315] shadow-sm ring-2 ring-[#D95D39]/35'
+                          : 'bg-gradient-to-b from-amber-50 to-orange-50/80 text-black border-2 border-amber-300 hover:border-[#D95D39] hover:bg-amber-100'
                       }`}
                     >
                       {num}
@@ -414,27 +502,27 @@ export const SelfCheckoutKiosk: React.FC<SelfCheckoutKioskProps> = ({
             </div>
 
             <div className="flex items-center gap-1.5">
-              <span className="text-xs font-black text-slate-800 px-0.5 shrink-0 w-14">
+              <span className="text-xs font-black text-amber-950 shrink-0 w-14">
                 +10 pz
               </span>
               <div className="flex-1 grid grid-cols-6 gap-1">
-                {QUICK_LARGE_PIECES.map((num) => {
-                  const isSelected = selectedMultiplier === num;
+                {QUICK_LARGE_PIECES.map((item) => {
+                  const isSelected = selectedMultiplier === item.value;
                   return (
                     <button
-                      key={num}
+                      key={item.value}
                       type="button"
                       onClick={() => {
                         playBeep(760, 'sine', 0.03);
-                        setSelectedMultiplier(num);
+                        setSelectedMultiplier(item.value);
                       }}
-                      className={`h-10 sm:h-11 rounded-lg font-black text-lg sm:text-xl tabular-nums transition-all cursor-pointer active:scale-95 ${
+                      className={`h-10 sm:h-11 rounded-xl font-black text-lg sm:text-xl tabular-nums transition-all cursor-pointer active:scale-95 ${
                         isSelected
-                          ? 'bg-[#D95D39] text-white border-2 border-[#A83C1E] shadow-xs'
-                          : 'bg-[#FAF8F6] text-black border-2 border-[#C8C0B4] hover:bg-[#FFF5F0] hover:border-[#D95D39]'
+                          ? 'bg-[#D95D39] text-white border-2 border-[#9E3315] shadow-sm ring-2 ring-[#D95D39]/35'
+                          : `${item.theme} text-black border-2`
                       }`}
                     >
-                      {num}
+                      {item.value}
                     </button>
                   );
                 })}
@@ -447,10 +535,10 @@ export const SelfCheckoutKiosk: React.FC<SelfCheckoutKioskProps> = ({
                       !ALL_PRESET_PIECES.has(selectedMultiplier) ? selectedMultiplier : undefined
                     )
                   }
-                  className={`h-10 sm:h-11 rounded-lg font-black text-base sm:text-lg tabular-nums transition-all cursor-pointer active:scale-95 inline-flex items-center justify-center gap-1 ${
+                  className={`h-10 sm:h-11 rounded-xl font-black text-base sm:text-lg tabular-nums transition-all cursor-pointer active:scale-95 inline-flex items-center justify-center gap-1 ${
                     !ALL_PRESET_PIECES.has(selectedMultiplier)
-                      ? 'bg-[#D95D39] text-white border-2 border-[#A83C1E] shadow-xs'
-                      : 'bg-black text-white hover:bg-neutral-800'
+                      ? 'bg-[#D95D39] text-white border-2 border-[#9E3315] shadow-sm'
+                      : 'bg-black text-white hover:bg-neutral-800 border-2 border-black'
                   }`}
                   title="Escribir cantidad manual de piezas"
                 >
@@ -461,49 +549,56 @@ export const SelfCheckoutKiosk: React.FC<SelfCheckoutKioskProps> = ({
             </div>
           </div>
 
-          {/* Grid compacto de los 8 productos (exactamente 1 pantalla, sin scroll) */}
-          <div className="flex-1 min-h-0 grid grid-cols-2 sm:grid-cols-4 grid-rows-4 sm:grid-rows-2 gap-2.5">
+          {/* Paso 2: Grid colorido de los 8 productos (2×4 en tableta vertical, 4×2 en pantalla horizontal) */}
+          <div className="flex-1 min-h-0 grid grid-cols-2 grid-rows-4 landscape:grid-cols-4 landscape:grid-rows-2 gap-2.5">
             {SELF_CHECKOUT_PRODUCTS.map((product) => {
               const countInCart = qtyByProductId[product.id] || 0;
-              const isSalado = product.group === 'salado';
 
               return (
                 <button
                   key={product.id}
                   type="button"
                   onClick={() => handleAddProduct(product)}
-                  className={`relative rounded-2xl border-2 p-3 sm:p-3.5 text-left flex flex-col justify-between transition-all cursor-pointer active:scale-[0.98] ${
+                  className={`relative rounded-2xl border-2 px-3 py-2.5 sm:p-3.5 text-left flex flex-col justify-between transition-all cursor-pointer active:scale-[0.97] shadow-2xs ${
                     countInCart > 0
-                      ? 'bg-[#FFF5EF] border-[#D95D39] ring-1 ring-[#D95D39]/40 shadow-xs'
-                      : 'bg-white border-[#D6CEC2] hover:border-[#D95D39] hover:bg-[#FFFDFB]'
+                      ? `${product.cardTheme} border-[#D95D39] ring-2 ring-[#D95D39]/45 shadow-sm`
+                      : product.cardTheme
                   }`}
                 >
-                  {/* Barra superior de acento sutil */}
+                  {/* Fila superior: Ícono divertido + insignia de cantidad en carrito */}
                   <div className="flex items-start justify-between gap-2 w-full">
                     <span
-                      className={`w-8 h-1.5 rounded-full mt-1 ${
-                        isSalado ? 'bg-amber-600' : 'bg-[#D95D39]'
-                      }`}
-                    />
-                    {countInCart > 0 && (
-                      <span className="min-w-9 h-9 px-2.5 rounded-lg bg-[#D95D39] text-white text-lg font-black tabular-nums inline-flex items-center justify-center">
+                      className={`w-11 h-11 sm:w-12 sm:h-12 rounded-2xl border flex items-center justify-center text-2xl sm:text-3xl shadow-2xs shrink-0 ${product.iconBg}`}
+                      aria-hidden="true"
+                    >
+                      {product.emoji}
+                    </span>
+
+                    {countInCart > 0 ? (
+                      <span className="min-w-10 h-9 px-2.5 rounded-xl bg-[#D95D39] text-white text-lg sm:text-xl font-black tabular-nums inline-flex items-center justify-center shadow-xs">
                         ×{countInCart}
                       </span>
+                    ) : (
+                      selectedMultiplier > 1 && (
+                        <span className="px-2 py-0.5 rounded-lg bg-white/90 border border-black/15 text-xs sm:text-sm font-black tabular-nums text-[#C1431E]">
+                          +{selectedMultiplier} pz
+                        </span>
+                      )
                     )}
                   </div>
 
-                  {/* Nombre y precio en alto contraste */}
-                  <div className="mt-auto">
-                    <div className="text-base sm:text-lg font-black text-black leading-tight">
+                  {/* Fila inferior: Nombre en negro fuerte + Precio enorme negro */}
+                  <div className="mt-auto pt-1 flex items-end justify-between gap-2 landscape:flex-col landscape:items-start">
+                    <div className="text-base sm:text-xl landscape:text-lg font-black text-black leading-tight">
                       {product.name}
                     </div>
-                    <div className="mt-1 flex items-baseline justify-between gap-1">
-                      <span className="text-3xl sm:text-4xl font-black tabular-nums text-black tracking-tight">
+                    <div className="flex items-baseline gap-1.5 shrink-0 landscape:w-full landscape:justify-between">
+                      <span className="text-3xl sm:text-4xl font-black tabular-nums text-black tracking-tight leading-none">
                         ${product.price}
                       </span>
-                      {selectedMultiplier > 1 && (
-                        <span className="text-sm font-black tabular-nums text-[#C1431E]">
-                          +{selectedMultiplier} pz
+                      {countInCart > 0 && selectedMultiplier > 1 && (
+                        <span className="text-xs font-black tabular-nums text-[#C1431E]">
+                          +{selectedMultiplier}
                         </span>
                       )}
                     </div>
@@ -514,13 +609,16 @@ export const SelfCheckoutKiosk: React.FC<SelfCheckoutKioskProps> = ({
           </div>
         </section>
 
-        {/* Columna derecha: Ticket compacto + Pagar con Tarjeta */}
-        <aside className="col-span-12 md:col-span-4 flex flex-col min-h-0 bg-white border-2 border-[#D6CEC2] rounded-2xl overflow-hidden">
-          {/* Header del pedido */}
-          <div className="shrink-0 px-3.5 py-2.5 border-b border-[#E5DFD5] flex items-center justify-between">
-            <div className="flex items-baseline gap-2">
-              <h2 className="text-lg font-black text-black">Tu pedido</h2>
-              <span className="text-sm font-black tabular-nums text-black">
+        {/* Bloque de Pedido y Pago: Anclado abajo en Tableta Vertical / Columna derecha en Horizontal */}
+        <aside className="shrink-0 portrait:max-h-[30dvh] landscape:col-span-4 landscape:h-full flex flex-col min-h-0 bg-white border-2 border-amber-300 rounded-2xl overflow-hidden shadow-sm">
+          {/* Header compacto del pedido */}
+          <div className="shrink-0 px-3.5 py-2 bg-gradient-to-r from-amber-50 to-orange-50/70 border-b border-amber-200 flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <span className="w-7 h-7 rounded-lg bg-[#D95D39] text-white flex items-center justify-center">
+                <ShoppingBag className="w-4 h-4" />
+              </span>
+              <h2 className="text-base sm:text-lg font-black text-black">Tu pedido</h2>
+              <span className="px-2 py-0.5 rounded-lg bg-white border border-amber-300 text-sm font-black tabular-nums text-black">
                 {totalPieces} {totalPieces === 1 ? 'pz' : 'pzs'}
               </span>
             </div>
@@ -529,7 +627,7 @@ export const SelfCheckoutKiosk: React.FC<SelfCheckoutKioskProps> = ({
               <button
                 type="button"
                 onClick={handleClearCart}
-                className="h-8 px-2.5 rounded-lg text-xs font-extrabold text-slate-700 hover:text-red-700 hover:bg-red-50 inline-flex items-center gap-1 transition-colors cursor-pointer"
+                className="h-8 px-2.5 rounded-lg bg-white border border-rose-200 text-xs font-black text-rose-700 hover:bg-rose-50 inline-flex items-center gap-1 transition-colors cursor-pointer"
               >
                 <Trash2 className="w-3.5 h-3.5" />
                 Limpiar
@@ -537,28 +635,33 @@ export const SelfCheckoutKiosk: React.FC<SelfCheckoutKioskProps> = ({
             )}
           </div>
 
-          {/* Lista compacta de piezas (filas delgadas) */}
-          <div className="flex-1 min-h-0 overflow-y-auto px-2.5 py-2">
+          {/* Lista compacta de piezas elegidas */}
+          <div className="flex-1 min-h-0 overflow-y-auto px-2.5 py-1.5">
             {cart.length === 0 ? (
-              <div className="h-full flex flex-col items-center justify-center text-center px-3 gap-2">
-                <SmilingBolillito size="md" />
-                <p className="text-base font-black text-black">
-                  Elige tu pan y las piezas
+              <div className="h-full py-2 flex landscape:flex-col items-center justify-center text-center px-3 gap-3 landscape:gap-2">
+                <SmilingBolillito size="sm" />
+                <p className="text-base sm:text-lg font-black text-black">
+                  ¡Toca tu pan favorito para empezar!
                 </p>
               </div>
             ) : (
-              <ul className="divide-y divide-[#E9E3DA]">
+              <ul className="grid grid-cols-1 sm:grid-cols-2 landscape:grid-cols-1 gap-1.5">
                 {cart.map((item) => (
                   <li
                     key={item.id}
-                    className="py-1.5 px-1 flex items-center justify-between gap-2"
+                    className="py-1.5 px-2 rounded-xl bg-[#FFFBF7] border border-amber-200/90 flex items-center justify-between gap-2"
                   >
-                    <div className="min-w-0 flex-1">
-                      <div className="text-sm sm:text-base font-black text-black truncate leading-tight">
-                        {item.name}
-                      </div>
-                      <div className="text-xs font-bold tabular-nums text-slate-700">
-                        ${item.price} c/u
+                    <div className="min-w-0 flex-1 flex items-center gap-1.5">
+                      <span className="text-lg shrink-0" aria-hidden="true">
+                        {productEmojiById[item.productId || ''] || '🥖'}
+                      </span>
+                      <div className="min-w-0">
+                        <div className="text-sm font-black text-black truncate leading-tight">
+                          {item.name}
+                        </div>
+                        <div className="text-xs font-bold tabular-nums text-slate-700">
+                          ${item.price} c/u
+                        </div>
                       </div>
                     </div>
 
@@ -566,7 +669,7 @@ export const SelfCheckoutKiosk: React.FC<SelfCheckoutKioskProps> = ({
                       <button
                         type="button"
                         onClick={() => handleUpdateQty(item.productId || '', -1)}
-                        className="w-9 h-9 rounded-lg bg-[#F5F2EC] hover:bg-[#EAE4DC] border border-[#CFC7BC] text-black flex items-center justify-center transition-colors cursor-pointer"
+                        className="w-8 h-8 rounded-lg bg-white hover:bg-rose-50 border-2 border-amber-300 text-black flex items-center justify-center transition-colors cursor-pointer"
                         aria-label={`Quitar uno de ${item.name}`}
                       >
                         <Minus className="w-4 h-4 stroke-[3]" />
@@ -576,7 +679,7 @@ export const SelfCheckoutKiosk: React.FC<SelfCheckoutKioskProps> = ({
                         onClick={() =>
                           openCustomQtyModal(item.productId || null, item.name, item.quantity)
                         }
-                        className="min-w-9 h-9 px-1.5 rounded-lg text-center text-lg font-black tabular-nums text-black hover:bg-[#FFF5F0] hover:text-[#D95D39] transition-colors cursor-pointer"
+                        className="min-w-8 h-8 px-1 rounded-lg text-center text-lg font-black tabular-nums text-black hover:bg-amber-100 transition-colors cursor-pointer"
                         title="Tocar para cambiar cantidad manual"
                       >
                         {item.quantity}
@@ -584,14 +687,14 @@ export const SelfCheckoutKiosk: React.FC<SelfCheckoutKioskProps> = ({
                       <button
                         type="button"
                         onClick={() => handleUpdateQty(item.productId || '', 1)}
-                        className="w-9 h-9 rounded-lg bg-[#F5F2EC] hover:bg-[#EAE4DC] border border-[#CFC7BC] text-black flex items-center justify-center transition-colors cursor-pointer"
+                        className="w-8 h-8 rounded-lg bg-white hover:bg-emerald-50 border-2 border-amber-300 text-black flex items-center justify-center transition-colors cursor-pointer"
                         aria-label={`Agregar uno de ${item.name}`}
                       >
                         <Plus className="w-4 h-4 stroke-[3]" />
                       </button>
                     </div>
 
-                    <div className="w-18 text-right text-base sm:text-lg font-black tabular-nums text-black shrink-0">
+                    <div className="w-16 text-right text-base sm:text-lg font-black tabular-nums text-black shrink-0">
                       ${item.total}
                     </div>
                   </li>
@@ -600,38 +703,40 @@ export const SelfCheckoutKiosk: React.FC<SelfCheckoutKioskProps> = ({
             )}
           </div>
 
-          {/* Total + Botón único de pago con tarjeta */}
-          <div className="shrink-0 p-3 border-t border-[#E5DFD5] bg-[#FFFDFB] space-y-2.5">
-            <div className="flex items-baseline justify-between">
-              <span className="text-base font-black uppercase tracking-wide text-black">
-                Total
+          {/* Barra inferior de Total + Botón dominante de Pago con Tarjeta */}
+          <div className="shrink-0 p-2.5 sm:p-3 border-t-2 border-amber-200 bg-gradient-to-r from-[#FFF7EE] to-white flex portrait:flex-row portrait:items-center portrait:justify-between portrait:gap-3 landscape:flex-col landscape:space-y-2.5">
+            <div className="flex portrait:flex-col landscape:flex-row landscape:items-baseline landscape:justify-between shrink-0">
+              <span className="text-xs sm:text-sm font-black uppercase tracking-wide text-amber-950">
+                Total a pagar
               </span>
-              <span className="text-4xl font-black tabular-nums text-black">
+              <span className="text-3xl sm:text-4xl font-black tabular-nums text-black leading-none mt-0.5">
                 ${totalAmount.toFixed(2)}
               </span>
             </div>
 
-            <button
-              type="button"
-              onClick={handleStartPayment}
-              disabled={cart.length === 0}
-              className="w-full h-14 rounded-xl bg-[#D95D39] hover:bg-[#C14D2A] disabled:bg-slate-300 disabled:text-slate-600 text-white font-black text-xl flex items-center justify-center gap-2.5 shadow-sm transition-all cursor-pointer disabled:cursor-not-allowed active:scale-[0.99]"
-            >
-              <CreditCard className="w-6 h-6" />
-              Pagar con Tarjeta
-            </button>
+            <div className="flex-1 landscape:w-full space-y-1">
+              <button
+                type="button"
+                onClick={handleStartPayment}
+                disabled={cart.length === 0}
+                className="w-full h-14 rounded-xl bg-gradient-to-r from-[#D95D39] to-[#E66C3E] hover:from-[#C14D2A] hover:to-[#D95D39] disabled:from-slate-300 disabled:to-slate-300 disabled:text-slate-600 text-white font-black text-xl flex items-center justify-center gap-2.5 shadow-md transition-all cursor-pointer disabled:cursor-not-allowed active:scale-[0.98]"
+              >
+                <CreditCard className="w-6 h-6" />
+                Pagar con Tarjeta
+              </button>
 
-            <div className="flex items-center justify-between text-xs font-bold text-slate-700 px-0.5">
-              <span>Solo pago con tarjeta · Clip</span>
-              {!standalone && clipStatus && (
-                <span
-                  className={
-                    clipStatus.configured ? 'text-emerald-700 font-black' : 'text-amber-800 font-black'
-                  }
-                >
-                  {clipStatus.configured ? 'Clip activa' : 'Pendiente credenciales'}
-                </span>
-              )}
+              <div className="flex items-center justify-between text-[11px] font-bold text-slate-700 px-0.5">
+                <span>💳 Solo pago con tarjeta · Clip</span>
+                {!standalone && clipStatus && (
+                  <span
+                    className={
+                      clipStatus.configured ? 'text-emerald-700 font-black' : 'text-amber-800 font-black'
+                    }
+                  >
+                    {clipStatus.configured ? 'Clip activa' : 'Pendiente credenciales'}
+                  </span>
+                )}
+              </div>
             </div>
           </div>
         </aside>
@@ -656,27 +761,25 @@ export const SelfCheckoutKiosk: React.FC<SelfCheckoutKioskProps> = ({
           aria-modal="true"
           aria-label="Cantidad manual de piezas"
         >
-          <div className="w-full max-w-xs rounded-2xl bg-white border border-[#E5E1DA] shadow-2xl overflow-hidden">
-            <div className="px-4 py-3 bg-[#FAF8F6] border-b border-[#EFECE6] flex items-center justify-between">
-              <div>
-                <h3 className="text-base font-black text-[#2C1810]">
-                  {customQtyModal.targetProductName
-                    ? customQtyModal.targetProductName
-                    : '¿Cuántas piezas?'}
-                </h3>
-              </div>
+          <div className="w-full max-w-xs rounded-2xl bg-white border-2 border-amber-300 shadow-2xl overflow-hidden">
+            <div className="px-4 py-3 bg-gradient-to-r from-amber-50 to-orange-50 border-b border-amber-200 flex items-center justify-between">
+              <h3 className="text-base font-black text-black">
+                {customQtyModal.targetProductName
+                  ? customQtyModal.targetProductName
+                  : '¿Cuántas piezas?'}
+              </h3>
               <button
                 type="button"
                 onClick={() => setCustomQtyModal({ isOpen: false, targetProductId: null, value: '' })}
-                className="w-8 h-8 rounded-lg flex items-center justify-center text-slate-500 hover:bg-slate-200/70 cursor-pointer"
+                className="w-8 h-8 rounded-lg flex items-center justify-center text-black hover:bg-amber-200/60 cursor-pointer"
                 aria-label="Cerrar"
               >
-                <X className="w-4 h-4" />
+                <X className="w-5 h-5" />
               </button>
             </div>
 
             <div className="p-4 space-y-3">
-              <div className="h-16 rounded-xl bg-[#FAF8F6] border-2 border-[#C8C0B4] px-4 flex items-center justify-between">
+              <div className="h-16 rounded-xl bg-amber-50/70 border-2 border-amber-400 px-4 flex items-center justify-between">
                 <span className="text-sm font-black uppercase text-black">Piezas</span>
                 <span className="text-4xl font-black tabular-nums text-black">
                   {customQtyModal.value || '0'}
@@ -689,7 +792,7 @@ export const SelfCheckoutKiosk: React.FC<SelfCheckoutKioskProps> = ({
                     key={digit}
                     type="button"
                     onClick={() => handleCustomQtyDigit(digit)}
-                    className="h-14 rounded-xl bg-[#FAF8F6] hover:bg-[#FFF5F0] border-2 border-[#C8C0B4] text-3xl font-black tabular-nums text-black active:scale-95 transition-all cursor-pointer"
+                    className="h-14 rounded-xl bg-amber-50/70 hover:bg-amber-100 border-2 border-amber-300 text-3xl font-black tabular-nums text-black active:scale-95 transition-all cursor-pointer"
                   >
                     {digit}
                   </button>
@@ -697,21 +800,21 @@ export const SelfCheckoutKiosk: React.FC<SelfCheckoutKioskProps> = ({
                 <button
                   type="button"
                   onClick={() => setCustomQtyModal((prev) => ({ ...prev, value: '' }))}
-                  className="h-14 rounded-xl bg-slate-200 hover:bg-slate-300 text-sm font-black text-black active:scale-95 transition-all cursor-pointer"
+                  className="h-14 rounded-xl bg-rose-100 hover:bg-rose-200 border-2 border-rose-300 text-sm font-black text-black active:scale-95 transition-all cursor-pointer"
                 >
                   Borrar
                 </button>
                 <button
                   type="button"
                   onClick={() => handleCustomQtyDigit('0')}
-                  className="h-14 rounded-xl bg-[#FAF8F6] hover:bg-[#FFF5F0] border-2 border-[#C8C0B4] text-3xl font-black tabular-nums text-black active:scale-95 transition-all cursor-pointer"
+                  className="h-14 rounded-xl bg-amber-50/70 hover:bg-amber-100 border-2 border-amber-300 text-3xl font-black tabular-nums text-black active:scale-95 transition-all cursor-pointer"
                 >
                   0
                 </button>
                 <button
                   type="button"
                   onClick={handleCustomQtyBackspace}
-                  className="h-14 rounded-xl bg-slate-200 hover:bg-slate-300 text-black flex items-center justify-center active:scale-95 transition-all cursor-pointer"
+                  className="h-14 rounded-xl bg-slate-200 hover:bg-slate-300 border-2 border-slate-300 text-black flex items-center justify-center active:scale-95 transition-all cursor-pointer"
                   aria-label="Borrar último dígito"
                 >
                   <Delete className="w-6 h-6 stroke-[2.5]" />
