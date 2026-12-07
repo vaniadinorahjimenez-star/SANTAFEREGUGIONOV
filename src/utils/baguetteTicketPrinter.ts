@@ -44,6 +44,8 @@ export function formatHourLabel12(hour24: string): string {
   return `${h12}:${mStr.padStart(2, '0')} ${suffix}`;
 }
 
+export const BAGUETTE_UNIT_PRICE = 50;
+
 export function getBranchDisplayName(branch?: BranchId): string {
   return branch === 'zakia' ? 'Zakia' : 'El Refugio';
 }
@@ -288,21 +290,29 @@ export function printCustomerBaguetteTicket(
   const bodyWidth = is58mm ? '52mm' : '72mm';
   const orderNum = order.baguetteOrderNumber || 1;
   const orderNumFormatted = formatBaguetteOrderNumber(orderNum);
-  const totalPieces = (order.items || []).reduce((acc, it) => acc + (Number(it.quantity) || 0), 0);
+  const activeItems = (order.items || []).filter(it => (Number(it.quantity) || 0) > 0);
+  const totalPieces = activeItems.reduce((acc, it) => acc + (Number(it.quantity) || 0), 0);
+  const totalAmount = activeItems.reduce((acc, it) => {
+    const qty = Number(it.quantity) || 0;
+    const unit = Number(it.unitPrice) > 0 ? Number(it.unitPrice) : BAGUETTE_UNIT_PRICE;
+    return acc + qty * unit;
+  }, 0);
   const branchLabel = getBranchDisplayName(order.branch);
   const hourLabel = formatHourLabel12(order.deliveryTime);
   const dateLabel = formatFriendlyDateTicket(order.deliveryDate);
   const refugioPhone = (settings.phone || '442 816 3291').trim();
 
-  const itemsHtml = (order.items || [])
-    .filter(it => (Number(it.quantity) || 0) > 0)
-    .map(
-      it => `
+  const itemsHtml = activeItems
+    .map(it => {
+      const qty = Number(it.quantity) || 0;
+      const unit = Number(it.unitPrice) > 0 ? Number(it.unitPrice) : BAGUETTE_UNIT_PRICE;
+      const lineTotal = qty * unit;
+      return `
       <div class="row">
-        <span>${escapeHtml(it.name)}</span>
-        <span class="bold">${it.quantity} pzs</span>
-      </div>`
-    )
+        <span>${qty}x ${escapeHtml(it.name)}</span>
+        <span class="bold">$${lineTotal.toFixed(2)}</span>
+      </div>`;
+    })
     .join('');
 
   const html = `<!DOCTYPE html>
@@ -334,8 +344,9 @@ export function printCustomerBaguetteTicket(
     .order-num { font-size: ${is58mm ? '20px' : '22px'}; font-weight: 900; letter-spacing: 1px; margin: 2px 0; }
     .order-hour { font-size: ${is58mm ? '15px' : '17px'}; font-weight: 900; margin-top: 3px; }
     .order-date { font-size: 10.5px; font-weight: 700; margin-top: 2px; }
-    .row { display: flex; justify-content: space-between; padding: 2.5px 0; border-bottom: 1px dotted #777; }
-    .total { display: flex; justify-content: space-between; font-size: 14px; font-weight: 900; padding-top: 5px; }
+    .row { display: flex; justify-content: space-between; padding: 2.5px 0; border-bottom: 1px dotted #777; gap: 6px; }
+    .pieces-row { display: flex; justify-content: space-between; font-size: 12px; font-weight: 900; padding-top: 5px; }
+    .total { display: flex; justify-content: space-between; font-size: ${is58mm ? '16px' : '18px'}; font-weight: 900; padding-top: 4px; border-top: 2px solid #000; margin-top: 4px; }
     .reminder-box {
       border: 1.5px dashed #000;
       padding: 5px;
@@ -370,10 +381,15 @@ export function printCustomerBaguetteTicket(
   ${order.customerPhone ? `<div><span class="bold">Tel. cliente:</span> ${escapeHtml(order.customerPhone)}</div>` : ''}
 
   <div class="divider"></div>
+  <div style="font-size: 10px; text-align: right; margin-bottom: 2px;">($${BAGUETTE_UNIT_PRICE}.00 c/u)</div>
   ${itemsHtml}
-  <div class="total">
-    <span>TOTAL BAGUETTES:</span>
+  <div class="pieces-row">
+    <span>TOTAL PIEZAS:</span>
     <span>${totalPieces} pzs</span>
+  </div>
+  <div class="total">
+    <span>TOTAL:</span>
+    <span>$${totalAmount.toFixed(2)}</span>
   </div>
   ${
     order.notes

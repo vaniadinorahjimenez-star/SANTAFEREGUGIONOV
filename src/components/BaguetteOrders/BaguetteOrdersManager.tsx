@@ -22,6 +22,7 @@ import { BakeryOrder, BranchId, OrderItem, Settings } from '../../types';
 import { getTodayString, getTomorrowString, shiftLocalDate } from '../../utils/storage';
 import { playBeep, playCashSound } from '../../utils/audio';
 import {
+  BAGUETTE_UNIT_PRICE,
   BaguetteFlavorTotal,
   BaguetteSlotProduction,
   BakerBaguetteTicketPayload,
@@ -62,9 +63,7 @@ const HOURLY_SLOTS: string[] = [
   '15:00',
   '16:00',
   '17:00',
-  '18:00',
-  '19:00',
-  '20:00'
+  '18:00'
 ];
 
 const DEFAULT_BAGUETTE_FLAVORS: Array<{ id: string; name: string }> = [
@@ -119,7 +118,7 @@ function normalizeSlotHour(timeStr: string | undefined): string {
   const raw = (timeStr || '').trim();
   const match = raw.match(/^(\d{1,2})/);
   if (!match) return HOURLY_SLOTS[0];
-  const h = Math.max(8, Math.min(20, parseInt(match[1], 10)));
+  const h = Math.max(8, Math.min(18, parseInt(match[1], 10)));
   return `${String(h).padStart(2, '0')}:00`;
 }
 
@@ -129,6 +128,14 @@ function getOrderBranch(order: BakeryOrder): BranchId {
 
 function getOrderTotalPieces(order: BakeryOrder): number {
   return (order.items || []).reduce((sum, it) => sum + (Number(it.quantity) || 0), 0);
+}
+
+function getOrderTotalAmount(order: BakeryOrder): number {
+  return (order.items || []).reduce((sum, it) => {
+    const qty = Number(it.quantity) || 0;
+    const unit = Number(it.unitPrice) > 0 ? Number(it.unitPrice) : BAGUETTE_UNIT_PRICE;
+    return sum + qty * unit;
+  }, 0);
 }
 
 function extractOrderNumber(order: BakeryOrder): number {
@@ -417,19 +424,25 @@ export const BaguetteOrdersManager: React.FC<BaguetteOrdersManagerProps> = ({
 
     const items: OrderItem[] = (Object.entries(flavorQuantities) as Array<[string, number]>)
       .filter(([, qty]) => qty > 0)
-      .map(([flavor, qty]) => ({
-        breadId: `bag_${flavor.toLowerCase().replace(/[^a-z0-9]+/g, '_')}`,
-        name: flavor,
-        category: 'Baguettes',
-        quantity: Number(qty),
-        unitPrice: 0,
-        total: 0,
-        unit: 'PZ'
-      }));
+      .map(([flavor, qty]) => {
+        const cleanQty = Number(qty);
+        return {
+          breadId: `bag_${flavor.toLowerCase().replace(/[^a-z0-9]+/g, '_')}`,
+          name: flavor,
+          category: 'Baguettes',
+          quantity: cleanQty,
+          unitPrice: BAGUETTE_UNIT_PRICE,
+          total: cleanQty * BAGUETTE_UNIT_PRICE,
+          unit: 'PZ'
+        };
+      });
+
+    const computedOrderTotal = formTotalPieces * BAGUETTE_UNIT_PRICE;
 
     if (editingOrderId) {
       const existing = allBaguetteOrders.find(o => o.id === editingOrderId);
       if (existing) {
+        const existingDeposit = Number(existing.deposit) || 0;
         const updated: BakeryOrder = {
           ...existing,
           customerName: cleanName,
@@ -438,13 +451,15 @@ export const BaguetteOrdersManager: React.FC<BaguetteOrdersManagerProps> = ({
           deliveryTime: selectedHour,
           branch: selectedBranch,
           items,
+          total: computedOrderTotal,
+          pendingAmount: Math.max(0, computedOrderTotal - existingDeposit),
           notes: notes.trim() || undefined
         };
         onUpdateOrder(updated);
         setLastSavedOrder(updated);
         playCashSound();
         const paddedNum = formatBaguetteOrderNumber(extractOrderNumber(updated));
-        showToast(`Pedido #${paddedNum} actualizado (${formTotalPieces} baguettes)`);
+        showToast(`Pedido #${paddedNum} actualizado (${formTotalPieces} baguettes · $${computedOrderTotal.toFixed(2)})`);
         if (andPrintCustomerTicket) {
           printCustomerBaguetteTicket(updated, settings);
         }
@@ -469,9 +484,9 @@ export const BaguetteOrdersManager: React.FC<BaguetteOrdersManagerProps> = ({
       deliveryDate: selectedDate,
       deliveryTime: selectedHour,
       items,
-      total: 0,
+      total: computedOrderTotal,
       deposit: 0,
-      pendingAmount: 0,
+      pendingAmount: computedOrderTotal,
       paymentStatus: 'pendiente',
       assignedDriverId: 'ninguno',
       deliveryStatus: 'pendiente',
@@ -852,10 +867,15 @@ export const BaguetteOrdersManager: React.FC<BaguetteOrdersManagerProps> = ({
     const orderNum = extractOrderNumber(order);
     const paddedNum = formatBaguetteOrderNumber(orderNum);
     const totalPzs = getOrderTotalPieces(order);
+    const totalAmt = getOrderTotalAmount(order);
     const refugioPhone = (settings.phone || '442 816 3291').trim();
     const itemsText = (order.items || [])
       .filter(it => (Number(it.quantity) || 0) > 0)
-      .map(it => `• ${it.name}: ${it.quantity} pzs`)
+      .map(it => {
+        const qty = Number(it.quantity) || 0;
+        const unit = Number(it.unitPrice) > 0 ? Number(it.unitPrice) : BAGUETTE_UNIT_PRICE;
+        return `• ${qty}x ${it.name} — $${(qty * unit).toFixed(2)}`;
+      })
       .join('\n');
 
     const msg = [
@@ -867,7 +887,8 @@ export const BaguetteOrdersManager: React.FC<BaguetteOrdersManagerProps> = ({
       `Hora de recolección: *${formatHourLabel12(order.deliveryTime)}*`,
       `--------------------------------`,
       itemsText,
-      `*Total: ${totalPzs} baguettes*`,
+      `Total piezas: ${totalPzs} baguettes ($${BAGUETTE_UNIT_PRICE} c/u)`,
+      `*TOTAL: $${totalAmt.toFixed(2)}*`,
       order.notes ? `Nota: ${order.notes}` : '',
       `Por favor, pase a recoger su pedido a tiempo en el horario indicado (presentando el #${paddedNum}).`,
       `¡Gracias por su preferencia y felices fiestas!`
@@ -1236,6 +1257,11 @@ export const BaguetteOrdersManager: React.FC<BaguetteOrdersManagerProps> = ({
                 Total de este pedido:{' '}
                 <strong className="text-lg text-[#D95D39]">{formTotalPieces}</strong>{' '}
                 {formTotalPieces === 1 ? 'baguette' : 'baguettes'}
+                {' · '}
+                <strong className="text-lg text-slate-950">
+                  ${(formTotalPieces * BAGUETTE_UNIT_PRICE).toFixed(2)}
+                </strong>{' '}
+                <span className="text-xs text-slate-500">(${BAGUETTE_UNIT_PRICE} c/u)</span>
               </span>
             </div>
 
@@ -1353,7 +1379,7 @@ export const BaguetteOrdersManager: React.FC<BaguetteOrdersManagerProps> = ({
                 </span>
               </div>
               <span className="font-mono font-bold text-slate-950 tabular-nums whitespace-nowrap">
-                Total: {formTotalPieces} pzs
+                {formTotalPieces} pzs · Total: ${(formTotalPieces * BAGUETTE_UNIT_PRICE).toFixed(2)}
               </span>
             </div>
           )}
@@ -1403,7 +1429,8 @@ export const BaguetteOrdersManager: React.FC<BaguetteOrdersManagerProps> = ({
                 </span>{' '}
                 · <strong>{lastSavedOrder.customerName}</strong> ·{' '}
                 <strong className="font-mono">{formatHourLabel12(lastSavedOrder.deliveryTime)}</strong>{' '}
-                ({getOrderTotalPieces(lastSavedOrder)} baguettes)
+                ({getOrderTotalPieces(lastSavedOrder)} baguettes ·{' '}
+                <strong className="font-mono">${getOrderTotalAmount(lastSavedOrder).toFixed(2)}</strong>)
               </div>
               <div className="flex items-center gap-2">
                 <button
@@ -1514,7 +1541,7 @@ export const BaguetteOrdersManager: React.FC<BaguetteOrdersManagerProps> = ({
               onClick={() => setShowAllHoursInMatrix(v => !v)}
               className="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-semibold text-slate-700 cursor-pointer whitespace-nowrap"
             >
-              {showAllHoursInMatrix ? 'Mostrar solo horas con pedidos' : 'Ver todas las horas (8 AM - 8 PM)'}
+              {showAllHoursInMatrix ? 'Mostrar solo horas con pedidos' : 'Ver todas las horas (8 AM - 6 PM)'}
             </button>
           </div>
 
@@ -1928,6 +1955,10 @@ export const BaguetteOrdersManager: React.FC<BaguetteOrdersManagerProps> = ({
                         ))}
                       <span className="mx-1.5 text-slate-300">—</span>
                       <strong className="font-mono text-slate-900">{totalPzs} pzs</strong>
+                      <span className="mx-1.5 text-slate-300">·</span>
+                      <strong className="font-mono text-emerald-800">
+                        ${getOrderTotalAmount(order).toFixed(2)}
+                      </strong>
                     </div>
 
                     {order.notes && (
