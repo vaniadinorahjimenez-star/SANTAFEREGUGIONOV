@@ -409,16 +409,44 @@ function handleIncomingRemoteData(serverData: any) {
   const changedPayload: Partial<NonNullable<CloudSyncResult['mergedData']>> = {};
 
   if ((Array.isArray(serverData.tickets) && serverData.tickets.length > 0) || (hasDeleted && Array.isArray(serverData.deletedIds.tickets) && serverData.deletedIds.tickets.length > 0)) {
+    const incomingTickets = Array.isArray(serverData.tickets) ? serverData.tickets : [];
+    const deletedTicketCount = hasDeleted && Array.isArray(serverData.deletedIds.tickets) ? serverData.deletedIds.tickets.length : 0;
     const currentTickets = loadTickets();
-    const mergedTickets = mergeTickets(
-      currentTickets,
-      Array.isArray(serverData.tickets) ? serverData.tickets : []
-    );
-    const prevRaw = JSON.stringify(currentTickets);
-    const nextRaw = JSON.stringify(mergedTickets);
-    if (prevRaw !== nextRaw) {
-      safeSetItem(STORAGE_KEYS.TICKETS, nextRaw);
-      changedPayload.tickets = mergedTickets;
+
+    // Pre-chequeo rápido O(K): evita JSON.stringify completo sobre miles de tickets si el delta ya es idéntico
+    let skipTicketMerge = false;
+    if (deletedTicketCount === 0 && incomingTickets.length > 0 && incomingTickets.length <= 200 && currentTickets.length > 0) {
+      const currentByKey = new Map<string, any>();
+      for (let i = 0; i < currentTickets.length; i++) {
+        const t = currentTickets[i];
+        const key = t?.id || t?.folio;
+        if (key) currentByKey.set(key, t);
+      }
+      skipTicketMerge = incomingTickets.every((inc: any) => {
+        const key = inc?.id || inc?.folio;
+        if (!key) return true;
+        const ex = currentByKey.get(key);
+        if (!ex) return false;
+        return (
+          ex.total === inc.total &&
+          ex.timestamp === inc.timestamp &&
+          ex.paymentMethod === inc.paymentMethod &&
+          ex.branch === inc.branch &&
+          (ex.items?.length || 0) === (inc.items?.length || 0) &&
+          ex.cardAuthCode === inc.cardAuthCode &&
+          ex.deliveryStatus === inc.deliveryStatus
+        );
+      });
+    }
+
+    if (!skipTicketMerge) {
+      const mergedTickets = mergeTickets(currentTickets, incomingTickets);
+      const prevRaw = JSON.stringify(currentTickets);
+      const nextRaw = JSON.stringify(mergedTickets);
+      if (prevRaw !== nextRaw) {
+        safeSetItem(STORAGE_KEYS.TICKETS, nextRaw);
+        changedPayload.tickets = mergedTickets;
+      }
     }
   }
 
@@ -854,16 +882,34 @@ export function initFirebaseAutoSync(
     } catch {}
   };
 
+  const isStandaloneKiosk = (() => {
+    if (typeof window === 'undefined') return false;
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const vista = (params.get('vista') || '').toLowerCase();
+      return (
+        vista === 'autocobro' ||
+        params.get('autocobro') === '1' ||
+        window.location.pathname.replace(/\/+$/, '').toLowerCase() === '/autocobro'
+      );
+    } catch {
+      return false;
+    }
+  })();
+
+  // En modo kiosco Autocobro no se necesita sondeo continuo de historiales completos: solo envía sus ventas nuevas.
   const pollInterval = setInterval(() => {
+    if (isStandaloneKiosk) return;
     checkAndSyncServerIfChanged(false);
-  }, 4000);
+  }, 12000);
 
   const supabaseDeltaInterval = setInterval(() => {
+    if (isStandaloneKiosk) return;
     if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
     coldPollCounter++;
-    // Cada 6 ciclos (~21s) incluir también tablas frías; el resto solo tablas calientes (~100ms)
-    pullIncrementalFromSupabase(coldPollCounter % 6 !== 0).catch(() => {});
-  }, 3500);
+    // Cada 4 ciclos (~32s) incluir también tablas frías; el resto solo tablas calientes (Realtime ya empuja al instante)
+    pullIncrementalFromSupabase(coldPollCounter % 4 !== 0).catch(() => {});
+  }, 8000);
 
   // Reintento automático cada 15s solo si Supabase no está listo o hay registros en cola
   const supabaseRetryInterval = setInterval(() => {

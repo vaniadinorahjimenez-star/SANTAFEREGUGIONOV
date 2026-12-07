@@ -6,6 +6,12 @@ import { defineConfig, Plugin } from 'vite';
 import { getPusherPublicConfig, triggerPusherSync } from './server/pusherHelper.js';
 import { handleMercadoPagoProxyAction } from './server/mercadoPagoProxy.js';
 import {
+  getClipTerminalStatus,
+  createClipPaymentIntent,
+  getClipPaymentStatus,
+  cancelClipPaymentIntent
+} from './server/clipProxy.js';
+import {
   getSupabaseStatus,
   getSupabasePublicConfig,
   getSupabaseLatestWatermark,
@@ -32,13 +38,22 @@ function loadDevStoreFromDisk() {
   } catch {}
 }
 
+let devSaveTimer: ReturnType<typeof setTimeout> | null = null;
+
 function saveDevStoreToDisk() {
-  try {
-    const store = (global as any).__santafe_store;
-    if (store && typeof store === 'object') {
-      fs.writeFileSync(DEV_STORE_FILE, JSON.stringify(store), 'utf8');
-    }
-  } catch {}
+  if (devSaveTimer) return;
+  devSaveTimer = setTimeout(async () => {
+    devSaveTimer = null;
+    try {
+      const store = (global as any).__santafe_store;
+      if (store && typeof store === 'object') {
+        const tmpFile = `${DEV_STORE_FILE}.tmp`;
+        await fs.promises.writeFile(tmpFile, JSON.stringify(store), 'utf8');
+        await fs.promises.rename(tmpFile, DEV_STORE_FILE);
+      }
+    } catch {}
+  }, 1500);
+  devSaveTimer.unref?.();
 }
 
 // Plugin para conectar con la API real de Mercado Pago Point y Sync en desarrollo
@@ -96,6 +111,67 @@ function mercadoPagoDevPlugin(): Plugin {
             }
           });
           return;
+        }
+
+        // Endpoints Clip Terminal para Autocobro (Desarrollo local — credenciales solo en servidor)
+        if (req.url && req.url.startsWith('/api/clip/')) {
+          const headers = {
+            'Content-Type': 'application/json; charset=utf-8',
+            'Access-Control-Allow-Origin': '*',
+            'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+            'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS'
+          };
+
+          if (req.method === 'OPTIONS') {
+            res.writeHead(204, headers);
+            return res.end();
+          }
+
+          try {
+            const parsedUrl = new URL(req.url, 'http://localhost');
+            const pathname = parsedUrl.pathname;
+            const branch = parsedUrl.searchParams.get('branch') || 'refugio';
+
+            if (pathname === '/api/clip/status' && req.method === 'GET') {
+              const result = getClipTerminalStatus(branch);
+              res.writeHead(result.statusCode || 200, headers);
+              return res.end(JSON.stringify(result.body));
+            }
+
+            if (pathname === '/api/clip/payment-intent' && req.method === 'POST') {
+              let bodyStr = '';
+              req.on('data', chunk => { bodyStr += chunk; });
+              req.on('end', async () => {
+                try {
+                  const payload = bodyStr ? JSON.parse(bodyStr) : {};
+                  const result = await createClipPaymentIntent(payload);
+                  res.writeHead(result.statusCode || 200, headers);
+                  return res.end(JSON.stringify(result.body));
+                } catch (err: any) {
+                  res.writeHead(500, headers);
+                  return res.end(JSON.stringify({ error: 'CLIP_DEV_ERROR', message: err?.message || 'error' }));
+                }
+              });
+              return;
+            }
+
+            if (pathname.startsWith('/api/clip/payment-intent/')) {
+              const id = decodeURIComponent(pathname.replace('/api/clip/payment-intent/', '').split('/')[0] || '');
+              if (req.method === 'GET') {
+                const result = await getClipPaymentStatus(id, branch);
+                res.writeHead(result.statusCode || 200, headers);
+                return res.end(JSON.stringify(result.body));
+              }
+              if (req.method === 'DELETE') {
+                const result = await cancelClipPaymentIntent(id, branch);
+                res.writeHead(result.statusCode || 200, headers);
+                return res.end(JSON.stringify(result.body));
+              }
+            }
+          } catch (err: any) {
+            res.writeHead(500, headers);
+            return res.end(JSON.stringify({ error: 'CLIP_DEV_ERROR', message: err?.message || 'error' }));
+          }
         }
 
         // Endpoint de configuración pública de Pusher (Desarrollo local)

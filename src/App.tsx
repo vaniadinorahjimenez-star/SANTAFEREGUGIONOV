@@ -92,6 +92,7 @@ import { SalesHistory } from './components/SalesHistory/SalesHistory';
 import { ProductionAnalytics } from './components/Analytics/ProductionAnalytics';
 import { AdminSettings } from './components/AdminSettings/AdminSettings';
 import { SociosPortal } from './components/Socios/SociosPortal';
+import { SelfCheckoutKiosk } from './components/SelfCheckout/SelfCheckoutKiosk';
 import { PasswordProtectionModal } from './components/Common/PasswordProtectionModal';
 import { 
   syncWithCloud, 
@@ -162,8 +163,14 @@ export default function App() {
     return 'pos';
   });
 
-  // Active Branch ('refugio' | 'zakia')
+  // Active Branch ('refugio' | 'zakia') — respeta ?sucursal= en enlace directo de Autocobro
   const [activeBranch, setActiveBranch] = useState<BranchId>(() => {
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search);
+      const urlBranch = (params.get('sucursal') || '').toLowerCase();
+      if (urlBranch === 'zakia') return 'zakia';
+      if (urlBranch === 'refugio') return 'refugio';
+    }
     const saved = localStorage.getItem('santafe_active_branch');
     return saved === 'zakia' ? 'zakia' : 'refugio';
   });
@@ -1116,6 +1123,29 @@ export default function App() {
     return isLiq;
   });
 
+  const [isStandaloneAutocobroMode] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    const params = new URLSearchParams(window.location.search);
+    const vista = (params.get('vista') || '').toLowerCase();
+    const modo = (params.get('modo') || '').toLowerCase();
+    const hash = (window.location.hash || '').toLowerCase();
+    const pathname = (window.location.pathname || '').toLowerCase().replace(/\/+$/, '');
+    return (
+      vista === 'autocobro' ||
+      modo === 'autocobro' ||
+      params.get('autocobro') === '1' ||
+      hash === '#autocobro' ||
+      pathname === '/autocobro'
+    );
+  });
+
+  const [autocobroLockedBranch] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    const params = new URLSearchParams(window.location.search);
+    const urlBranch = (params.get('sucursal') || '').toLowerCase();
+    return urlBranch === 'zakia' || urlBranch === 'refugio';
+  });
+
   const [isStandaloneSociosMode, setIsStandaloneSociosMode] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
     const LOCK_KEY = 'santafe_device_lock_socios';
@@ -1127,8 +1157,13 @@ export default function App() {
     const hash = (window.location.hash || '').toLowerCase();
     const pathname = (window.location.pathname || '').toLowerCase().replace(/\/+$/, '');
 
-    // Si abre ?vista=liquidacion, no entrar al candado de Socios
+    // Si abre ?vista=autocobro o ?vista=liquidacion, no entrar al candado de Socios
     if (
+      vista === 'autocobro' ||
+      modo === 'autocobro' ||
+      params.get('autocobro') === '1' ||
+      hash === '#autocobro' ||
+      pathname === '/autocobro' ||
       vista === 'liquidacion' ||
       vista === 'liquidaciones' ||
       modo === 'liquidacion' ||
@@ -1209,12 +1244,14 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (isStandaloneLiquidationMode) {
+    if (isStandaloneAutocobroMode) {
+      document.title = 'Autocobro · Panadería Santa Fé';
+    } else if (isStandaloneLiquidationMode) {
       document.title = 'Liquidación Reparto · Santa Fe';
     } else {
       document.title = isStandaloneSociosMode ? 'Socios Santa Fe' : 'Panadería Santa Fé';
     }
-  }, [isStandaloneSociosMode, isStandaloneLiquidationMode]);
+  }, [isStandaloneAutocobroMode, isStandaloneSociosMode, isStandaloneLiquidationMode]);
 
   const handleExitStandaloneAdmin = (targetTab: 'history' | 'pos' = 'history') => {
     try {
@@ -1232,6 +1269,22 @@ export default function App() {
     setIsStandaloneLiquidationMode(false);
     setIsStandaloneSociosMode(false);
   };
+
+  if (isStandaloneAutocobroMode) {
+    return (
+      <SelfCheckoutKiosk
+        branch={activeBranch}
+        onChangeBranch={(b) => {
+          setActiveBranch(b);
+          safeSetItem('santafe_active_branch', b);
+        }}
+        tickets={tickets}
+        onSaveTicket={handleSaveTicket}
+        standalone
+        lockedBranch={autocobroLockedBranch}
+      />
+    );
+  }
 
   if (isStandaloneLiquidationMode) {
     return (
@@ -1302,6 +1355,18 @@ export default function App() {
             onUpdateTicket={handleUpdateTicket}
             onRegisterCustomer={handleRegisterCustomer}
             onSaveOrder={handleSaveOrder}
+          />
+        )}
+
+        {activeTab === 'autocobro' && (
+          <SelfCheckoutKiosk
+            branch={activeBranch}
+            onChangeBranch={(b) => {
+              setActiveBranch(b);
+              safeSetItem('santafe_active_branch', b);
+            }}
+            tickets={tickets}
+            onSaveTicket={handleSaveTicket}
           />
         )}
 
@@ -1429,7 +1494,8 @@ export default function App() {
         )}
       </main>
 
-      {/* Footer in Natural Tones theme */}
+      {/* Footer in Natural Tones theme (oculto en Autocobro para mantener vista única sin scroll) */}
+      {activeTab !== 'autocobro' && (
       <footer className="py-3 px-4 sm:px-8 text-xs bg-[#FFF5F0] border-t border-[#E5E1DA] text-slate-600 no-print">
         <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center space-x-2">
@@ -1451,6 +1517,7 @@ export default function App() {
           </div>
         </div>
       </footer>
+      )}
 
       {/* Password Protection Modal for Branches (refugio / zakia) and Admin Modules (13579) */}
       <PasswordProtectionModal

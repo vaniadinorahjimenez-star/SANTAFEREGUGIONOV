@@ -56,7 +56,7 @@ export interface SaleTicket {
   discount: number;
   total: number;
   paymentMethod: 'efectivo' | 'tarjeta';
-  cardTerminal?: 'mercadopago' | 'zettle' | 'terminal_bancaria' | 'otro';
+  cardTerminal?: 'mercadopago' | 'clip' | 'zettle' | 'terminal_bancaria' | 'otro';
   cardAuthCode?: string;
   cardReference?: string;
   cardLast4?: string;

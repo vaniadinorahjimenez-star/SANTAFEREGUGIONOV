@@ -23,14 +23,15 @@ import {
   Crown,
   Copy,
   Check,
-  ExternalLink
+  ExternalLink,
+  CreditCard
 } from 'lucide-react';
 import { Settings as SettingsType, SaleTicket, BakeryOrder, BranchId } from '../types';
 import { isQuotaExceeded, SUPABASE_PROJECT_ID } from '../services/firebase';
 import type { PusherStatusInfo } from '../services/pusherService';
 import { SUPABASE_SCHEMA_SQL, type SupabaseStatusInfo } from '../services/supabase';
 
-export type ActiveTabType = 'pos' | 'orders' | 'baguettes' | 'vip' | 'bakers' | 'analytics' | 'expenses' | 'loyalty' | 'history' | 'admin' | 'socios';
+export type ActiveTabType = 'pos' | 'autocobro' | 'orders' | 'baguettes' | 'vip' | 'bakers' | 'analytics' | 'expenses' | 'loyalty' | 'history' | 'admin' | 'socios';
 
 interface NavbarProps {
   activeTab: ActiveTabType;
@@ -137,6 +138,14 @@ export const Navbar: React.FC<NavbarProps> = ({
       description: 'Caja y cobro rápido Sucursal Zakia'
     },
     {
+      id: 'autocobro' as ActiveTabType,
+      label: 'Autocobro',
+      shortLabel: 'Autocobro',
+      icon: CreditCard,
+      emoji: '💳',
+      description: 'Kiosco rápido para clientes · Solo tarjeta (Clip)'
+    },
+    {
       id: 'orders' as ActiveTabType,
       label: 'Reparto',
       shortLabel: 'Reparto',
@@ -151,7 +160,7 @@ export const Navbar: React.FC<NavbarProps> = ({
       shortLabel: 'Pedidos Baguettes',
       icon: ClipboardList,
       emoji: '🥖',
-      description: 'Agenda por hora (120/hr), sabores y ticket para panaderos'
+      description: 'Agenda por hora (Refugio 140/hr · Zakia 100/hr) y sabores'
     },
     {
       id: 'vip' as ActiveTabType,

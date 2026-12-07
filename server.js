@@ -6,6 +6,12 @@ import { fileURLToPath } from 'url';
 import { getPusherPublicConfig, triggerPusherSync } from './server/pusherHelper.js';
 import { handleMercadoPagoProxyAction } from './server/mercadoPagoProxy.js';
 import {
+  getClipTerminalStatus,
+  createClipPaymentIntent,
+  getClipPaymentStatus,
+  cancelClipPaymentIntent
+} from './server/clipProxy.js';
+import {
   getSupabaseStatus,
   getSupabasePublicConfig,
   getSupabaseLatestWatermark,
@@ -89,14 +95,69 @@ try {
   console.warn('Iniciando almacenamiento nuevo en servidor:', e.message);
 }
 
-function persistStore() {
+let persistTimer = null;
+let persistInFlight = false;
+let persistPending = false;
+
+async function flushStoreAsync() {
+  if (persistInFlight) {
+    persistPending = true;
+    return;
+  }
+  persistInFlight = true;
+  persistPending = false;
   try {
-    serverStore.lastUpdated = new Date().toISOString();
-    fs.writeFileSync(STORAGE_FILE, JSON.stringify(serverStore), 'utf8');
+    const tmpFile = `${STORAGE_FILE}.tmp`;
+    const serialized = JSON.stringify(serverStore);
+    await fs.promises.writeFile(tmpFile, serialized, 'utf8');
+    await fs.promises.rename(tmpFile, STORAGE_FILE);
   } catch (e) {
-    console.warn('Error persistiendo store en disco:', e.message);
+    console.warn('Error persistiendo store en disco (async):', e.message);
+  } finally {
+    persistInFlight = false;
+    if (persistPending) {
+      persistPending = false;
+      persistTimer = setTimeout(() => {
+        persistTimer = null;
+        flushStoreAsync();
+      }, 500);
+      persistTimer.unref?.();
+    }
   }
 }
+
+function persistStore() {
+  serverStore.lastUpdated = new Date().toISOString();
+  if (persistTimer) return;
+  persistTimer = setTimeout(() => {
+    persistTimer = null;
+    flushStoreAsync();
+  }, 1500);
+  persistTimer.unref?.();
+}
+
+function flushStoreSyncOnExit() {
+  try {
+    if (persistTimer) {
+      clearTimeout(persistTimer);
+      persistTimer = null;
+    }
+    const tmpFile = `${STORAGE_FILE}.tmp`;
+    fs.writeFileSync(tmpFile, JSON.stringify(serverStore), 'utf8');
+    fs.renameSync(tmpFile, STORAGE_FILE);
+  } catch (e) {
+    console.warn('Error en guardado final de store:', e.message);
+  }
+}
+
+process.once('SIGINT', () => {
+  flushStoreSyncOnExit();
+  process.exit(0);
+});
+process.once('SIGTERM', () => {
+  flushStoreSyncOnExit();
+  process.exit(0);
+});
 
 // Lista de clientes SSE para sincronización en tiempo real
 const sseClients = new Set();
@@ -1067,6 +1128,39 @@ app.all(['/api/mercadopago', '/.netlify/functions/mercadopago-point'], async (re
     return res.status(result.statusCode || 200).json(result.body);
   } catch (err) {
     res.status(500).json({ error: 'MP_ERROR', message: err.message });
+  }
+});
+
+// 5. Endpoints Clip Terminal para Autocobro (Producción — credenciales solo en servidor)
+app.get('/api/clip/status', (req, res) => {
+  const result = getClipTerminalStatus(req.query?.branch);
+  return res.status(result.statusCode || 200).json(result.body);
+});
+
+app.post('/api/clip/payment-intent', async (req, res) => {
+  try {
+    const result = await createClipPaymentIntent(req.body || {});
+    return res.status(result.statusCode || 200).json(result.body);
+  } catch (err) {
+    return res.status(500).json({ error: 'CLIP_ERROR', message: err.message });
+  }
+});
+
+app.get('/api/clip/payment-intent/:id', async (req, res) => {
+  try {
+    const result = await getClipPaymentStatus(req.params.id, req.query?.branch);
+    return res.status(result.statusCode || 200).json(result.body);
+  } catch (err) {
+    return res.status(500).json({ error: 'CLIP_ERROR', message: err.message });
+  }
+});
+
+app.delete('/api/clip/payment-intent/:id', async (req, res) => {
+  try {
+    const result = await cancelClipPaymentIntent(req.params.id, req.query?.branch);
+    return res.status(result.statusCode || 200).json(result.body);
+  } catch (err) {
+    return res.status(500).json({ error: 'CLIP_ERROR', message: err.message });
   }
 });
 
