@@ -3,6 +3,7 @@ import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import path from 'path';
 import { defineConfig, Plugin } from 'vite';
+import { VitePWA } from 'vite-plugin-pwa';
 import { getPusherPublicConfig, triggerPusherSync } from './server/pusherHelper.js';
 import { handleMercadoPagoProxyAction } from './server/mercadoPagoProxy.js';
 import {
@@ -351,7 +352,11 @@ function mercadoPagoDevPlugin(): Plugin {
             driverSettlements: [],
             deletedIds: {}
           };
-          res.write(`data: ${JSON.stringify({ type: 'INITIAL_STATE', version: current.lastUpdated || null, data: current })}\n\n`);
+          res.write(`data: ${JSON.stringify({
+            type: 'CONNECTED',
+            version: current.lastUpdated || null,
+            ticketCount: Array.isArray(current.tickets) ? current.tickets.length : 0
+          })}\n\n`);
           if (!(global as any).__santafe_sse_clients) {
             (global as any).__santafe_sse_clients = new Set();
           }
@@ -506,6 +511,7 @@ function mercadoPagoDevPlugin(): Plugin {
                     success: true,
                     isDelta: true,
                     version: store.lastUpdated,
+                    ticketCount: Array.isArray(store.tickets) ? store.tickets.length : 0,
                     data: { ...d, lastUpdated: store.lastUpdated }
                   }));
                 }
@@ -514,6 +520,7 @@ function mercadoPagoDevPlugin(): Plugin {
                   success: true,
                   isDelta: true,
                   version: store.lastUpdated || null,
+                  ticketCount: Array.isArray(store.tickets) ? store.tickets.length : 0,
                   data: { lastUpdated: store.lastUpdated || null }
                 }));
               } catch {}
@@ -570,16 +577,21 @@ function mercadoPagoDevPlugin(): Plugin {
                   (global as any).__santafe_supabase_hydrating = false;
                 }
               })();
-              await Promise.race([
-                hydratePromise,
-                new Promise((resolve) => setTimeout(resolve, forceHydrate ? 6500 : 2000))
-              ]);
+              const existingDevStore: any = (global as any).__santafe_store || emptyStore;
+              const hasDevWarmData = (existingDevStore.tickets?.length || 0) > 0 || (existingDevStore.orders?.length || 0) > 0;
+              if (forceHydrate || !hasDevWarmData) {
+                await Promise.race([
+                  hydratePromise,
+                  new Promise((resolve) => setTimeout(resolve, forceHydrate ? 6500 : 1800))
+                ]);
+              }
             }
             const store = (global as any).__santafe_store || emptyStore;
             res.writeHead(200, headers);
             return res.end(JSON.stringify({
               success: true,
               version: store.lastUpdated || null,
+              ticketCount: Array.isArray(store.tickets) ? store.tickets.length : 0,
               data: store,
               message: 'Datos recuperados en dev'
             }));
@@ -994,7 +1006,95 @@ function mercadoPagoDevPlugin(): Plugin {
 
 export default defineConfig(() => {
   return {
-    plugins: [react(), tailwindcss(), mercadoPagoDevPlugin()],
+    plugins: [
+      react(),
+      tailwindcss(),
+      VitePWA({
+        registerType: 'autoUpdate',
+        includeAssets: [
+          'icon.svg',
+          'apple-touch-icon.png',
+          'pwa-192x192.png',
+          'pwa-512x512.png',
+          'pwa-maskable-512x512.png',
+        ],
+        manifest: {
+          id: '/autocobro',
+          name: 'Autocobro Panadería Santa Fé',
+          short_name: 'Autocobro',
+          description: 'Kiosko de autocobro en pantalla completa para clientes de Panadería Santa Fé.',
+          theme_color: '#FFF2E6',
+          background_color: '#FFF8F1',
+          display: 'standalone',
+          display_override: ['fullscreen', 'standalone'],
+          orientation: 'any',
+          start_url: '/?vista=autocobro',
+          scope: '/',
+          lang: 'es-MX',
+          icons: [
+            {
+              src: '/pwa-192x192.png',
+              sizes: '192x192',
+              type: 'image/png',
+              purpose: 'any',
+            },
+            {
+              src: '/pwa-512x512.png',
+              sizes: '512x512',
+              type: 'image/png',
+              purpose: 'any',
+            },
+            {
+              src: '/pwa-maskable-512x512.png',
+              sizes: '512x512',
+              type: 'image/png',
+              purpose: 'maskable',
+            },
+          ],
+        },
+        workbox: {
+          maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
+          globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
+          navigateFallback: '/index.html',
+          navigateFallbackDenylist: [/^\/api\//, /^\/\.netlify\//],
+          runtimeCaching: [
+            {
+              urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
+              handler: 'CacheFirst',
+              options: {
+                cacheName: 'google-fonts-cache',
+                expiration: {
+                  maxEntries: 10,
+                  maxAgeSeconds: 60 * 60 * 24 * 365,
+                },
+                cacheableResponse: {
+                  statuses: [0, 200],
+                },
+              },
+            },
+            {
+              urlPattern: /^https:\/\/fonts\.gstatic\.com\/.*/i,
+              handler: 'CacheFirst',
+              options: {
+                cacheName: 'gstatic-fonts-cache',
+                expiration: {
+                  maxEntries: 10,
+                  maxAgeSeconds: 60 * 60 * 24 * 365,
+                },
+                cacheableResponse: {
+                  statuses: [0, 200],
+                },
+              },
+            },
+          ],
+        },
+        devOptions: {
+          enabled: true,
+          type: 'module',
+        },
+      }),
+      mercadoPagoDevPlugin(),
+    ],
     resolve: {
       alias: {
         '@': path.resolve(__dirname, '.'),

@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <rect width="512" height="512" rx="112" fill="#FFF2E6"/>
+  <circle cx="256" cy="256" r="196" fill="#FFE0C7"/>
+  <circle cx="256" cy="256" r="168" fill="#D95D39"/>
+  <g transform="translate(256 258)">
+    <!-- Cuerpo del bolillito -->
+    <ellipse cx="0" cy="4" rx="118" ry="74" fill="#F2B366" stroke="#8C4A19" stroke-width="10"/>
+    <!-- Corte clásico del bolillo -->
+    <path d="M-76 -18 C-34 -56, 34 -56, 76 -18 C36 -28, -36 -28, -76 -18 Z" fill="#FFE3B3" stroke="#A65A1E" stroke-width="6"/>
+    <!-- Mejillas rosadas -->
+    <ellipse cx="-52" cy="20" rx="15" ry="9" fill="#FF8C82" opacity="0.75"/>
+    <ellipse cx="52" cy="20" rx="15" ry="9" fill="#FF8C82" opacity="0.75"/>
+    <!-- Ojitos felices -->
+    <circle cx="-36" cy="4" r="9.5" fill="#2B1608"/>
+    <circle cx="-39" cy="1" r="3" fill="#FFFFFF"/>
+    <circle cx="36" cy="4" r="9.5" fill="#2B1608"/>
+    <circle cx="33" cy="1" r="3" fill="#FFFFFF"/>
+    <!-- Sonrisa -->
+    <path d="M-24 22 Q0 46 24 22" fill="none" stroke="#2B1608" stroke-width="9" stroke-linecap="round"/>
+  </g>
+</svg>

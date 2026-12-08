@@ -4,12 +4,14 @@ import {
   Minus,
   Plus,
   Trash2,
-  ExternalLink,
-  Check,
-  Copy,
   Delete,
   X,
   ShoppingBag,
+  Download,
+  Maximize2,
+  Minimize2,
+  RectangleVertical,
+  RectangleHorizontal,
 } from 'lucide-react';
 import { BranchId, SaleTicket, TicketItem } from '../../types';
 import {
@@ -22,8 +24,13 @@ import {
   ClipTerminalStatus,
   fetchClipTerminalStatus,
 } from '../../services/clipTerminalService';
+import { usePWAInstall } from '../../hooks/usePWAInstall';
 import { SmilingBolillito } from './SmilingBolillito';
 import { ClipPaymentModal } from './ClipPaymentModal';
+import {
+  AutocobroAppInstallModal,
+  AutocobroOrientationMode,
+} from './AutocobroAppInstallModal';
 
 export interface SelfCheckoutProduct {
   id: string;
@@ -138,7 +145,28 @@ export const SelfCheckoutKiosk: React.FC<SelfCheckoutKioskProps> = ({
     folio: string;
   }>({ amount: 0, totalPieces: 0, folio: '' });
   const [clipStatus, setClipStatus] = useState<ClipTerminalStatus | null>(null);
-  const [copiedLink, setCopiedLink] = useState<boolean>(false);
+  const [isInstallModalOpen, setIsInstallModalOpen] = useState<boolean>(false);
+  const [orientationMode, setOrientationMode] = useState<AutocobroOrientationMode>(() => {
+    if (typeof window === 'undefined') return 'auto';
+    const params = new URLSearchParams(window.location.search);
+    const paramVal = (params.get('orientacion') || '').toLowerCase();
+    if (paramVal === 'vertical' || paramVal === 'horizontal' || paramVal === 'auto') {
+      return paramVal;
+    }
+    try {
+      const saved = localStorage.getItem('santafe_autocobro_orientation');
+      if (saved === 'vertical' || saved === 'horizontal' || saved === 'auto') {
+        return saved;
+      }
+    } catch {}
+    return 'auto';
+  });
+  const [deviceIsLandscape, setDeviceIsLandscape] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return window.matchMedia
+      ? window.matchMedia('(orientation: landscape)').matches
+      : window.innerWidth >= window.innerHeight;
+  });
   const [customQtyModal, setCustomQtyModal] = useState<{
     isOpen: boolean;
     targetProductId: string | null;
@@ -149,6 +177,58 @@ export const SelfCheckoutKiosk: React.FC<SelfCheckoutKioskProps> = ({
     targetProductId: null,
     value: '',
   });
+
+  const {
+    isInstallable,
+    isInstalled,
+    isIOS,
+    isAndroid,
+    isFullscreen,
+    canFullscreen,
+    install,
+    toggleFullscreen,
+  } = usePWAInstall();
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return;
+    const mql = window.matchMedia('(orientation: landscape)');
+    const onChange = (e: MediaQueryListEvent) => setDeviceIsLandscape(e.matches);
+    setDeviceIsLandscape(mql.matches);
+    mql.addEventListener?.('change', onChange);
+    return () => mql.removeEventListener?.('change', onChange);
+  }, []);
+
+  const isHorizontal =
+    orientationMode === 'horizontal'
+      ? true
+      : orientationMode === 'vertical'
+      ? false
+      : deviceIsLandscape;
+
+  const handleSelectOrientation = (nextMode: AutocobroOrientationMode) => {
+    playBeep(680, 'sine', 0.03);
+    setOrientationMode(nextMode);
+    try {
+      localStorage.setItem('santafe_autocobro_orientation', nextMode);
+    } catch {}
+    try {
+      const orientationApi = (screen as unknown as {
+        orientation?: {
+          lock?: (o: string) => Promise<void>;
+          unlock?: () => void;
+        };
+      }).orientation;
+      if (orientationApi) {
+        if (nextMode === 'vertical' && orientationApi.lock) {
+          orientationApi.lock('portrait').catch(() => {});
+        } else if (nextMode === 'horizontal' && orientationApi.lock) {
+          orientationApi.lock('landscape').catch(() => {});
+        } else if (nextMode === 'auto' && orientationApi.unlock) {
+          orientationApi.unlock();
+        }
+      }
+    } catch {}
+  };
 
   useEffect(() => {
     let active = true;
@@ -362,57 +442,80 @@ export const SelfCheckoutKiosk: React.FC<SelfCheckoutKioskProps> = ({
     setSelectedMultiplier(1);
   };
 
-  const kioskUrl = useMemo(() => {
-    if (typeof window === 'undefined') return '?vista=autocobro';
-    return `${window.location.origin}${window.location.pathname}?vista=autocobro&sucursal=${branch}`;
-  }, [branch]);
-
-  const handleCopyKioskLink = async () => {
-    try {
-      await navigator.clipboard.writeText(kioskUrl);
-      setCopiedLink(true);
-      setTimeout(() => setCopiedLink(false), 2000);
-    } catch {}
-  };
-
   const isZakia = branch === 'zakia';
 
   return (
     <div
       className={`${
-        standalone ? 'h-[100dvh]' : 'h-[calc(100dvh-74px)] rounded-2xl border-2 border-[#E7D4C4]'
+        standalone
+          ? 'h-[100dvh] pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]'
+          : 'h-[calc(100dvh-74px)] rounded-2xl border-2 border-[#E7D4C4]'
       } w-full bg-gradient-to-b from-[#FFF8F1] via-[#FAF6F0] to-[#FFF4EA] text-black flex flex-col overflow-hidden select-none`}
     >
       {/* Cabecera alegre y colorida estilo Mostrador */}
-      <header className="shrink-0 h-14 px-3 sm:px-4 bg-gradient-to-r from-[#FFF2E6] via-white to-[#FFF2E6] border-b-2 border-[#F0D5C0] flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2.5 min-w-0">
+      <header className="shrink-0 h-14 px-2.5 sm:px-4 bg-gradient-to-r from-[#FFF2E6] via-white to-[#FFF2E6] border-b-2 border-[#F0D5C0] flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2 min-w-0">
           <SmilingBolillito size="sm" />
           <div className="min-w-0">
-            <div className="flex items-center gap-2">
-              <h1 className="text-lg sm:text-xl font-black tracking-tight text-black leading-none truncate">
+            <div className="flex items-center gap-1.5 sm:gap-2">
+              <h1 className="text-base sm:text-xl font-black tracking-tight text-black leading-none truncate">
                 Autocobro
               </h1>
               <span
-                className={`px-2 py-0.5 rounded-lg text-xs font-black text-white shrink-0 ${
+                className={`px-2 py-0.5 rounded-lg text-[11px] sm:text-xs font-black text-white shrink-0 ${
                   isZakia ? 'bg-emerald-600' : 'bg-[#D95D39]'
                 }`}
               >
                 {isZakia ? '🌿 Zakia' : '🥖 El Refugio'}
               </span>
             </div>
-            <p className="text-[11px] font-bold text-amber-900/80 leading-tight hidden sm:block">
+            <p className="text-[11px] font-bold text-amber-900/80 leading-tight hidden md:block">
               Elige tus piezas, toca tu pan y paga con tarjeta
             </p>
           </div>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          {/* Selector de orientación Vertical / Horizontal */}
+          <div
+            className="inline-flex rounded-xl bg-amber-100/90 p-0.5 border border-amber-300"
+            role="group"
+            aria-label="Orientación de vista"
+          >
+            <button
+              type="button"
+              onClick={() => handleSelectOrientation('vertical')}
+              className={`h-8 px-2 sm:px-2.5 rounded-lg text-[11px] sm:text-xs font-black inline-flex items-center gap-1 transition-colors cursor-pointer ${
+                !isHorizontal
+                  ? 'bg-[#D95D39] text-white shadow-2xs'
+                  : 'text-amber-950 hover:text-black'
+              }`}
+              title="Vista Vertical (Tableta parada)"
+            >
+              <RectangleVertical className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden sm:inline">Vertical</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => handleSelectOrientation('horizontal')}
+              className={`h-8 px-2 sm:px-2.5 rounded-lg text-[11px] sm:text-xs font-black inline-flex items-center gap-1 transition-colors cursor-pointer ${
+                isHorizontal
+                  ? 'bg-[#D95D39] text-white shadow-2xs'
+                  : 'text-amber-950 hover:text-black'
+              }`}
+              title="Vista Horizontal (Tableta acostada)"
+            >
+              <RectangleHorizontal className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden sm:inline">Horizontal</span>
+            </button>
+          </div>
+
           {!lockedBranch && onChangeBranch && (
-            <div className="inline-flex rounded-xl bg-amber-100/80 p-0.5 border border-amber-300">
+            <div className="hidden md:inline-flex rounded-xl bg-amber-100/80 p-0.5 border border-amber-300">
               <button
                 type="button"
                 onClick={() => onChangeBranch('refugio')}
-                className={`px-2.5 py-1 text-xs font-black rounded-lg transition-colors cursor-pointer ${
+                className={`px-2 py-1 text-xs font-black rounded-lg transition-colors cursor-pointer ${
                   branch === 'refugio'
                     ? 'bg-[#D95D39] text-white shadow-2xs'
                     : 'text-amber-950 hover:text-black'
@@ -423,7 +526,7 @@ export const SelfCheckoutKiosk: React.FC<SelfCheckoutKioskProps> = ({
               <button
                 type="button"
                 onClick={() => onChangeBranch('zakia')}
-                className={`px-2.5 py-1 text-xs font-black rounded-lg transition-colors cursor-pointer ${
+                className={`px-2 py-1 text-xs font-black rounded-lg transition-colors cursor-pointer ${
                   branch === 'zakia'
                     ? 'bg-emerald-600 text-white shadow-2xs'
                     : 'text-amber-950 hover:text-black'
@@ -434,47 +537,53 @@ export const SelfCheckoutKiosk: React.FC<SelfCheckoutKioskProps> = ({
             </div>
           )}
 
-          {!standalone && (
-            <div className="hidden sm:flex items-center gap-1.5">
+          {/* Botón Instalar App (iPad / Android sin navegador) — se oculta automáticamente al abrirse como app instalada */}
+          {!isInstalled && (
+            <div className="flex items-center gap-1.5">
+              {canFullscreen && (
+                <button
+                  type="button"
+                  onClick={toggleFullscreen}
+                  className="h-8 px-2 rounded-lg border border-amber-300 bg-white hover:bg-amber-50 text-xs font-black text-black inline-flex items-center gap-1 transition-colors cursor-pointer"
+                  title={isFullscreen ? 'Salir de pantalla completa' : 'Ocultar navegador (pantalla completa)'}
+                >
+                  {isFullscreen ? (
+                    <Minimize2 className="w-3.5 h-3.5" />
+                  ) : (
+                    <Maximize2 className="w-3.5 h-3.5" />
+                  )}
+                </button>
+              )}
               <button
                 type="button"
-                onClick={handleCopyKioskLink}
-                className="h-8 px-2.5 rounded-lg border border-amber-300 bg-white hover:bg-amber-50 text-xs font-black text-black inline-flex items-center gap-1.5 transition-colors cursor-pointer"
-                title="Copiar enlace directo para tableta vertical"
+                onClick={() => setIsInstallModalOpen(true)}
+                className="h-8 px-2.5 sm:px-3 rounded-lg bg-black hover:bg-neutral-800 text-white text-xs font-black inline-flex items-center gap-1.5 shadow-2xs transition-colors cursor-pointer"
+                title="Instalar App de Autocobro en iPad o Android sin navegador"
               >
-                {copiedLink ? (
-                  <>
-                    <Check className="w-3.5 h-3.5 text-emerald-600" />
-                    Copiado
-                  </>
-                ) : (
-                  <>
-                    <Copy className="w-3.5 h-3.5" />
-                    Enlace
-                  </>
-                )}
+                <Download className="w-3.5 h-3.5 shrink-0" />
+                <span>Instalar App</span>
               </button>
-              <a
-                href={`?vista=autocobro&sucursal=${branch}`}
-                className="h-8 px-2.5 rounded-lg bg-black hover:bg-neutral-800 text-white text-xs font-black inline-flex items-center gap-1.5 transition-colors"
-                title="Abrir pantalla completa para tableta de clientes"
-              >
-                <ExternalLink className="w-3.5 h-3.5" />
-                Tableta
-              </a>
             </div>
           )}
         </div>
       </header>
 
-      {/* Contenedor adaptativo: Vertical para Tableta (portrait) y 2 columnas en horizontal (landscape) — SIEMPRE SIN SCROLL */}
-      <div className="flex-1 min-h-0 flex flex-col landscape:grid landscape:grid-cols-12 gap-2.5 p-2.5 sm:p-3 overflow-hidden">
+      {/* Contenedor adaptativo controlado por selector Vertical / Horizontal — SIEMPRE SIN SCROLL */}
+      <div
+        className={`flex-1 min-h-0 gap-2 p-2 sm:p-3 overflow-hidden ${
+          isHorizontal ? 'grid grid-cols-12' : 'flex flex-col'
+        }`}
+      >
         {/* Bloque principal: Piezas + 8 Productos con íconos y colores */}
-        <section className="flex-1 min-h-0 landscape:col-span-8 flex flex-col gap-2.5 overflow-hidden">
+        <section
+          className={`flex flex-col gap-2 overflow-hidden ${
+            isHorizontal ? 'col-span-8 h-full min-h-0' : 'shrink-0'
+          }`}
+        >
           {/* Paso 1: Selector rápido de número de piezas (1-10, 15-50 y + Más) */}
-          <div className="shrink-0 bg-white border-2 border-amber-300 rounded-2xl px-2.5 py-2 space-y-1.5 shadow-2xs">
+          <div className="shrink-0 bg-white border-2 border-amber-300 rounded-2xl px-2 sm:px-2.5 py-2 space-y-1.5 shadow-2xs">
             <div className="flex items-center gap-1.5">
-              <span className="text-xs sm:text-sm font-black uppercase tracking-tight text-black shrink-0 w-14 flex items-center gap-1">
+              <span className="text-xs sm:text-sm font-black uppercase tracking-tight text-black shrink-0 w-11 sm:w-14 flex items-center gap-1">
                 <span>🔢</span> Pzas
               </span>
               <div className="flex-1 grid grid-cols-10 gap-1">
@@ -488,7 +597,7 @@ export const SelfCheckoutKiosk: React.FC<SelfCheckoutKioskProps> = ({
                         playBeep(520 + num * 30, 'sine', 0.03);
                         setSelectedMultiplier(num);
                       }}
-                      className={`h-11 sm:h-12 rounded-xl font-black text-xl sm:text-2xl tabular-nums transition-all cursor-pointer active:scale-95 ${
+                      className={`h-14 sm:h-16 px-0 rounded-xl font-black text-2xl sm:text-4xl tracking-tighter tabular-nums leading-none transition-all cursor-pointer active:scale-95 ${
                         isSelected
                           ? 'bg-[#D95D39] text-white border-2 border-[#9E3315] shadow-sm ring-2 ring-[#D95D39]/35'
                           : 'bg-gradient-to-b from-amber-50 to-orange-50/80 text-black border-2 border-amber-300 hover:border-[#D95D39] hover:bg-amber-100'
@@ -502,7 +611,7 @@ export const SelfCheckoutKiosk: React.FC<SelfCheckoutKioskProps> = ({
             </div>
 
             <div className="flex items-center gap-1.5">
-              <span className="text-xs font-black text-amber-950 shrink-0 w-14">
+              <span className="text-xs sm:text-sm font-black text-amber-950 shrink-0 w-11 sm:w-14">
                 +10 pz
               </span>
               <div className="flex-1 grid grid-cols-6 gap-1">
@@ -516,7 +625,7 @@ export const SelfCheckoutKiosk: React.FC<SelfCheckoutKioskProps> = ({
                         playBeep(760, 'sine', 0.03);
                         setSelectedMultiplier(item.value);
                       }}
-                      className={`h-10 sm:h-11 rounded-xl font-black text-lg sm:text-xl tabular-nums transition-all cursor-pointer active:scale-95 ${
+                      className={`h-12 sm:h-14 px-0 rounded-xl font-black text-2xl sm:text-3xl md:text-4xl tabular-nums leading-none transition-all cursor-pointer active:scale-95 ${
                         isSelected
                           ? 'bg-[#D95D39] text-white border-2 border-[#9E3315] shadow-sm ring-2 ring-[#D95D39]/35'
                           : `${item.theme} text-black border-2`
@@ -535,73 +644,91 @@ export const SelfCheckoutKiosk: React.FC<SelfCheckoutKioskProps> = ({
                       !ALL_PRESET_PIECES.has(selectedMultiplier) ? selectedMultiplier : undefined
                     )
                   }
-                  className={`h-10 sm:h-11 rounded-xl font-black text-base sm:text-lg tabular-nums transition-all cursor-pointer active:scale-95 inline-flex items-center justify-center gap-1 ${
+                  className={`h-12 sm:h-14 px-1 rounded-xl font-black text-xl sm:text-2xl tabular-nums leading-none transition-all cursor-pointer active:scale-95 inline-flex items-center justify-center gap-1 ${
                     !ALL_PRESET_PIECES.has(selectedMultiplier)
                       ? 'bg-[#D95D39] text-white border-2 border-[#9E3315] shadow-sm'
                       : 'bg-black text-white hover:bg-neutral-800 border-2 border-black'
                   }`}
                   title="Escribir cantidad manual de piezas"
                 >
-                  <Plus className="w-5 h-5 stroke-[3]" />
+                  <Plus className="w-5 h-5 sm:w-6 sm:h-6 stroke-[3] shrink-0" />
                   {!ALL_PRESET_PIECES.has(selectedMultiplier) ? selectedMultiplier : 'Más'}
                 </button>
               </div>
             </div>
           </div>
 
-          {/* Paso 2: Grid colorido de los 8 productos (2×4 en tableta vertical, 4×2 en pantalla horizontal) */}
-          <div className="flex-1 min-h-0 grid grid-cols-2 grid-rows-4 landscape:grid-cols-4 landscape:grid-rows-2 gap-2.5">
+          {/* Paso 2: Grid colorido de los 8 productos con filas delgadas, letras grandes centradas y números destacados */}
+          <div
+            className={`grid gap-2 ${
+              isHorizontal
+                ? 'flex-1 min-h-0 grid-cols-4 grid-rows-[repeat(2,minmax(96px,126px))] content-center'
+                : 'grid-cols-2 grid-rows-[repeat(4,84px)] sm:grid-rows-[repeat(4,94px)]'
+            }`}
+          >
             {SELF_CHECKOUT_PRODUCTS.map((product) => {
               const countInCart = qtyByProductId[product.id] || 0;
+              const isLongName = product.name.length > 15;
 
               return (
                 <button
                   key={product.id}
                   type="button"
                   onClick={() => handleAddProduct(product)}
-                  className={`relative rounded-2xl border-2 px-3 py-2.5 sm:p-3.5 text-left flex flex-col justify-between transition-all cursor-pointer active:scale-[0.97] shadow-2xs ${
+                  className={`relative h-full w-full overflow-hidden rounded-2xl border-2 px-2 py-1.5 sm:px-3 sm:py-2 text-center flex flex-col items-center justify-center gap-1 transition-all cursor-pointer active:scale-[0.97] shadow-2xs ${
                     countInCart > 0
                       ? `${product.cardTheme} border-[#D95D39] ring-2 ring-[#D95D39]/45 shadow-sm`
                       : product.cardTheme
                   }`}
                 >
-                  {/* Fila superior: Ícono divertido + insignia de cantidad en carrito */}
-                  <div className="flex items-start justify-between gap-2 w-full">
+                  {/* Fila superior centrada: Ícono compacto + Nombre grande sin salirse del recuadro */}
+                  <div className="w-full max-w-full min-w-0 flex items-center justify-center gap-1.5 px-0.5">
                     <span
-                      className={`w-11 h-11 sm:w-12 sm:h-12 rounded-2xl border flex items-center justify-center text-2xl sm:text-3xl shadow-2xs shrink-0 ${product.iconBg}`}
+                      className={`w-7 h-7 sm:w-8 sm:h-8 rounded-lg border flex items-center justify-center text-lg sm:text-xl shadow-2xs shrink-0 ${product.iconBg}`}
                       aria-hidden="true"
                     >
                       {product.emoji}
                     </span>
+                    <span
+                      className={`min-w-0 font-black text-black text-center leading-[1.05] tracking-tight break-words line-clamp-2 ${
+                        isHorizontal
+                          ? isLongName
+                            ? 'text-base xl:text-xl'
+                            : 'text-xl xl:text-2xl'
+                          : isLongName
+                          ? 'text-lg sm:text-[22px] md:text-2xl'
+                          : 'text-xl sm:text-[26px] md:text-[28px]'
+                      }`}
+                    >
+                      {product.name}
+                    </span>
+                  </div>
 
+                  {/* Fila inferior centrada: Precio grande + insignia de piezas sin encimarse al nombre */}
+                  <div className="w-full flex items-center justify-center gap-2 shrink-0">
+                    <span
+                      className={`font-black tabular-nums text-black tracking-tight leading-none ${
+                        isHorizontal ? 'text-3xl xl:text-4xl' : 'text-2xl sm:text-4xl'
+                      }`}
+                    >
+                      ${product.price}
+                    </span>
                     {countInCart > 0 ? (
-                      <span className="min-w-10 h-9 px-2.5 rounded-xl bg-[#D95D39] text-white text-lg sm:text-xl font-black tabular-nums inline-flex items-center justify-center shadow-xs">
+                      <span className="min-w-9 h-7 sm:h-9 px-2 rounded-xl bg-[#D95D39] text-white text-lg sm:text-2xl font-black tabular-nums inline-flex items-center justify-center shadow-xs leading-none">
                         ×{countInCart}
                       </span>
                     ) : (
                       selectedMultiplier > 1 && (
-                        <span className="px-2 py-0.5 rounded-lg bg-white/90 border border-black/15 text-xs sm:text-sm font-black tabular-nums text-[#C1431E]">
-                          +{selectedMultiplier} pz
+                        <span className="px-2 py-0.5 rounded-lg bg-white/95 border border-black/20 text-sm sm:text-lg font-black tabular-nums text-[#C1431E] leading-none">
+                          +{selectedMultiplier}
                         </span>
                       )
                     )}
-                  </div>
-
-                  {/* Fila inferior: Nombre en negro fuerte + Precio enorme negro */}
-                  <div className="mt-auto pt-1 flex items-end justify-between gap-2 landscape:flex-col landscape:items-start">
-                    <div className="text-base sm:text-xl landscape:text-lg font-black text-black leading-tight">
-                      {product.name}
-                    </div>
-                    <div className="flex items-baseline gap-1.5 shrink-0 landscape:w-full landscape:justify-between">
-                      <span className="text-3xl sm:text-4xl font-black tabular-nums text-black tracking-tight leading-none">
-                        ${product.price}
+                    {countInCart > 0 && selectedMultiplier > 1 && (
+                      <span className="text-sm sm:text-base font-black tabular-nums text-[#C1431E] leading-none">
+                        +{selectedMultiplier}
                       </span>
-                      {countInCart > 0 && selectedMultiplier > 1 && (
-                        <span className="text-xs font-black tabular-nums text-[#C1431E]">
-                          +{selectedMultiplier}
-                        </span>
-                      )}
-                    </div>
+                    )}
                   </div>
                 </button>
               );
@@ -609,8 +736,12 @@ export const SelfCheckoutKiosk: React.FC<SelfCheckoutKioskProps> = ({
           </div>
         </section>
 
-        {/* Bloque de Pedido y Pago: Anclado abajo en Tableta Vertical / Columna derecha en Horizontal */}
-        <aside className="shrink-0 portrait:max-h-[30dvh] landscape:col-span-4 landscape:h-full flex flex-col min-h-0 bg-white border-2 border-amber-300 rounded-2xl overflow-hidden shadow-sm">
+        {/* Bloque de Pedido y Pago: Anclado abajo en Vertical / Columna derecha en Horizontal */}
+        <aside
+          className={`flex flex-col min-h-0 bg-white border-2 border-amber-300 rounded-2xl overflow-hidden shadow-sm ${
+            isHorizontal ? 'col-span-4 h-full' : 'flex-1 min-h-[175px]'
+          }`}
+        >
           {/* Header compacto del pedido */}
           <div className="shrink-0 px-3.5 py-2 bg-gradient-to-r from-amber-50 to-orange-50/70 border-b border-amber-200 flex items-center justify-between">
             <div className="flex items-center gap-2">
@@ -618,7 +749,7 @@ export const SelfCheckoutKiosk: React.FC<SelfCheckoutKioskProps> = ({
                 <ShoppingBag className="w-4 h-4" />
               </span>
               <h2 className="text-base sm:text-lg font-black text-black">Tu pedido</h2>
-              <span className="px-2 py-0.5 rounded-lg bg-white border border-amber-300 text-sm font-black tabular-nums text-black">
+              <span className="px-2 py-0.5 rounded-lg bg-white border border-amber-300 text-base sm:text-lg font-black tabular-nums text-black">
                 {totalPieces} {totalPieces === 1 ? 'pz' : 'pzs'}
               </span>
             </div>
@@ -638,14 +769,22 @@ export const SelfCheckoutKiosk: React.FC<SelfCheckoutKioskProps> = ({
           {/* Lista compacta de piezas elegidas */}
           <div className="flex-1 min-h-0 overflow-y-auto px-2.5 py-1.5">
             {cart.length === 0 ? (
-              <div className="h-full py-2 flex landscape:flex-col items-center justify-center text-center px-3 gap-3 landscape:gap-2">
+              <div
+                className={`h-full py-2 flex items-center justify-center text-center px-3 ${
+                  isHorizontal ? 'flex-col gap-2' : 'flex-row gap-3'
+                }`}
+              >
                 <SmilingBolillito size="sm" />
                 <p className="text-base sm:text-lg font-black text-black">
                   ¡Toca tu pan favorito para empezar!
                 </p>
               </div>
             ) : (
-              <ul className="grid grid-cols-1 sm:grid-cols-2 landscape:grid-cols-1 gap-1.5">
+              <ul
+                className={`grid gap-1.5 ${
+                  isHorizontal ? 'grid-cols-1' : 'grid-cols-1 sm:grid-cols-2'
+                }`}
+              >
                 {cart.map((item) => (
                   <li
                     key={item.id}
@@ -656,7 +795,7 @@ export const SelfCheckoutKiosk: React.FC<SelfCheckoutKioskProps> = ({
                         {productEmojiById[item.productId || ''] || '🥖'}
                       </span>
                       <div className="min-w-0">
-                        <div className="text-sm font-black text-black truncate leading-tight">
+                        <div className="text-sm sm:text-base font-black text-black truncate leading-tight">
                           {item.name}
                         </div>
                         <div className="text-xs font-bold tabular-nums text-slate-700">
@@ -679,7 +818,7 @@ export const SelfCheckoutKiosk: React.FC<SelfCheckoutKioskProps> = ({
                         onClick={() =>
                           openCustomQtyModal(item.productId || null, item.name, item.quantity)
                         }
-                        className="min-w-8 h-8 px-1 rounded-lg text-center text-lg font-black tabular-nums text-black hover:bg-amber-100 transition-colors cursor-pointer"
+                        className="min-w-10 h-8 px-1.5 rounded-lg text-center text-2xl sm:text-3xl font-black tabular-nums text-black hover:bg-amber-100 transition-colors cursor-pointer leading-none"
                         title="Tocar para cambiar cantidad manual"
                       >
                         {item.quantity}
@@ -704,8 +843,18 @@ export const SelfCheckoutKiosk: React.FC<SelfCheckoutKioskProps> = ({
           </div>
 
           {/* Barra inferior de Total + Botón dominante de Pago con Tarjeta */}
-          <div className="shrink-0 p-2.5 sm:p-3 border-t-2 border-amber-200 bg-gradient-to-r from-[#FFF7EE] to-white flex portrait:flex-row portrait:items-center portrait:justify-between portrait:gap-3 landscape:flex-col landscape:space-y-2.5">
-            <div className="flex portrait:flex-col landscape:flex-row landscape:items-baseline landscape:justify-between shrink-0">
+          <div
+            className={`shrink-0 p-2.5 sm:p-3 border-t-2 border-amber-200 bg-gradient-to-r from-[#FFF7EE] to-white flex ${
+              isHorizontal
+                ? 'flex-col space-y-2.5'
+                : 'flex-row items-center justify-between gap-3'
+            }`}
+          >
+            <div
+              className={`flex shrink-0 ${
+                isHorizontal ? 'flex-row items-baseline justify-between' : 'flex-col'
+              }`}
+            >
               <span className="text-xs sm:text-sm font-black uppercase tracking-wide text-amber-950">
                 Total a pagar
               </span>
@@ -714,7 +863,7 @@ export const SelfCheckoutKiosk: React.FC<SelfCheckoutKioskProps> = ({
               </span>
             </div>
 
-            <div className="flex-1 landscape:w-full space-y-1">
+            <div className={`${isHorizontal ? 'w-full' : 'flex-1'} space-y-1`}>
               <button
                 type="button"
                 onClick={handleStartPayment}
@@ -833,6 +982,21 @@ export const SelfCheckoutKiosk: React.FC<SelfCheckoutKioskProps> = ({
           </div>
         </div>
       )}
+      {/* Modal para instalar App de Autocobro en iPad y Android sin navegador */}
+      <AutocobroAppInstallModal
+        isOpen={isInstallModalOpen}
+        onClose={() => setIsInstallModalOpen(false)}
+        branch={branch}
+        orientationMode={orientationMode}
+        standalone={standalone}
+        isInstallable={isInstallable}
+        isIOS={isIOS}
+        isAndroid={isAndroid}
+        isFullscreen={isFullscreen}
+        canFullscreen={canFullscreen}
+        onInstallAndroid={install}
+        onToggleFullscreen={toggleFullscreen}
+      />
     </div>
   );
 };

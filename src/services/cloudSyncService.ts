@@ -209,9 +209,52 @@ function updateStatus(status: { connected: boolean; userEmail?: string; pusher?:
   });
 }
 
-let lastServerVersion: string | null = null;
+const LAST_SERVER_VERSION_KEY = 'santafe_last_server_version';
+let lastServerVersion: string | null = (() => {
+  try {
+    return typeof localStorage !== 'undefined' ? localStorage.getItem(LAST_SERVER_VERSION_KEY) : null;
+  } catch {
+    return null;
+  }
+})();
+
+function rememberServerVersion(ver?: string | null) {
+  if (!ver || typeof ver !== 'string') return;
+  lastServerVersion = ver;
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(LAST_SERVER_VERSION_KEY, ver);
+    }
+  } catch {}
+}
+
+// Prioridad de red para cobros con terminal (pausa sondeos de sincronización mientras se envía un cobro a Mercado Pago / Clip)
+let paymentPriorityCount = 0;
+let paymentPriorityUntil = 0;
+
+export function setPaymentTrafficPriority(active: boolean) {
+  if (active) {
+    paymentPriorityCount += 1;
+    paymentPriorityUntil = Date.now() + 15000;
+  } else {
+    paymentPriorityCount = Math.max(0, paymentPriorityCount - 1);
+    if (paymentPriorityCount === 0) {
+      paymentPriorityUntil = 0;
+    }
+  }
+}
+
+export function isPaymentTrafficPriorityActive(): boolean {
+  if (paymentPriorityCount > 0 && Date.now() < paymentPriorityUntil) return true;
+  if (paymentPriorityCount > 0 && Date.now() >= paymentPriorityUntil) {
+    paymentPriorityCount = 0;
+    paymentPriorityUntil = 0;
+  }
+  return false;
+}
 
 async function fetchServerVersion(): Promise<string | null> {
+  if (isPaymentTrafficPriorityActive()) return lastServerVersion;
   try {
     const res = await fetch('/api/sync?checkOnly=1', { method: 'GET' });
     if (res.ok) {
@@ -262,9 +305,9 @@ async function postToServerSync(data: {
     if (res.ok) {
       const json = await res.json();
       if (json.version) {
-        lastServerVersion = json.version;
+        rememberServerVersion(json.version);
       } else if (json.data?.lastUpdated) {
-        lastServerVersion = json.data.lastUpdated;
+        rememberServerVersion(json.data.lastUpdated);
       }
       return json.data || { version: json.version, ok: true };
     }
@@ -337,29 +380,47 @@ async function loadFullCollectionsFromClient() {
   };
 }
 
+const inFlightServerFetches = new Map<string, Promise<any>>();
+
 /**
- * Consulta el servidor backend Express para obtener los últimos datos en tiempo real
- * Soporta `sinceIso` para descargar ÚNICAMENTE el delta (~1 KB) en vez de toda la base (~5 MB).
+ * Consulta el servidor backend Express para obtener los últimos datos en tiempo real.
+ * Soporta `sinceIso` para descargar ÚNICAMENTE el delta (~1 KB) en vez de toda la base (~5 MB)
+ * y deduplica llamadas simultáneas para evitar descargas repetidas al entrar al sistema.
  */
 async function fetchFromServerSync(forceHydrate = false, sinceIso?: string): Promise<any> {
-  try {
-    const url = forceHydrate
-      ? '/api/sync?forceHydrate=1'
-      : sinceIso
-      ? `/api/sync?since=${encodeURIComponent(sinceIso)}`
-      : '/api/sync';
-    const res = await fetch(url, { method: 'GET' });
-    if (res.ok) {
-      const json = await res.json();
-      if (json.version) {
-        lastServerVersion = json.version;
-      } else if (json.data?.lastUpdated) {
-        lastServerVersion = json.data.lastUpdated;
+  const url = forceHydrate
+    ? '/api/sync?forceHydrate=1'
+    : sinceIso
+    ? `/api/sync?since=${encodeURIComponent(sinceIso)}`
+    : '/api/sync';
+
+  const existing = inFlightServerFetches.get(url);
+  if (existing) return existing;
+
+  const task = (async () => {
+    try {
+      const res = await fetch(url, { method: 'GET' });
+      if (res.ok) {
+        const json = await res.json();
+        if (json.version) {
+          rememberServerVersion(json.version);
+        } else if (json.data?.lastUpdated) {
+          rememberServerVersion(json.data.lastUpdated);
+        }
+        const payload = json.data || null;
+        if (payload && typeof json.ticketCount === 'number') {
+          payload._serverTicketCount = json.ticketCount;
+        }
+        return payload;
       }
-      return json.data || null;
-    }
-  } catch {}
-  return null;
+    } catch {}
+    return null;
+  })().finally(() => {
+    inFlightServerFetches.delete(url);
+  });
+
+  inFlightServerFetches.set(url, task);
+  return task;
 }
 
 function applyRemoteDeletedIds(deletedIds?: Record<string, string[]>) {
@@ -398,7 +459,7 @@ function handleIncomingRemoteData(serverData: any) {
   if (!serverData) return;
 
   if (serverData.lastUpdated) {
-    lastServerVersion = serverData.lastUpdated;
+    rememberServerVersion(serverData.lastUpdated);
   }
 
   const hasDeleted = serverData.deletedIds && typeof serverData.deletedIds === 'object';
@@ -415,7 +476,7 @@ function handleIncomingRemoteData(serverData: any) {
 
     // Pre-chequeo rápido O(K): evita JSON.stringify completo sobre miles de tickets si el delta ya es idéntico
     let skipTicketMerge = false;
-    if (deletedTicketCount === 0 && incomingTickets.length > 0 && incomingTickets.length <= 200 && currentTickets.length > 0) {
+    if (deletedTicketCount === 0 && incomingTickets.length > 0 && currentTickets.length > 0) {
       const currentByKey = new Map<string, any>();
       for (let i = 0; i < currentTickets.length; i++) {
         const t = currentTickets[i];
@@ -732,9 +793,15 @@ export function initFirebaseAutoSync(
       es.onmessage = (event) => {
         try {
           const parsed = JSON.parse(event.data);
+          if (parsed?.type === 'CONNECTED') {
+            if (parsed.version && !lastServerVersion) {
+              rememberServerVersion(parsed.version);
+            }
+            return;
+          }
           if (parsed?.version) {
             if (parsed.sourceClientId && parsed.sourceClientId === myClientId) {
-              lastServerVersion = parsed.version;
+              rememberServerVersion(parsed.version);
               return;
             }
           }
@@ -761,10 +828,10 @@ export function initFirebaseAutoSync(
 
   // 1b. Inicializar cliente directo Supabase y canal Realtime de inmediato (ms 0)
   ensureBrowserSupabaseClient().catch(() => {});
-  let lastSupabasePullIso = new Date(Date.now() - 5 * 60 * 1000).toISOString();
+  let lastSupabasePullIso = lastServerVersion || new Date(Date.now() - 5 * 60 * 1000).toISOString();
   let inFlightDeltaPull = false;
   const pullIncrementalFromSupabase = async (hotOnly = true) => {
-    if (inFlightDeltaPull) return;
+    if (inFlightDeltaPull || isPaymentTrafficPriorityActive()) return;
     inFlightDeltaPull = true;
     try {
       const res = await fetchUpdatedSinceViaSupabase(lastSupabasePullIso, { hotOnly });
@@ -821,7 +888,8 @@ export function initFirebaseAutoSync(
     });
   });
 
-  // 3. Hidratar desde IndexedDB local (instantáneo) y jalar cambios remotos SIN re-subir 7,000+ tickets históricos
+  // 3. Hidratar desde IndexedDB local (instantáneo) y pedir SOLO delta si este navegador ya tiene historial local
+  //    (evita descargar megabytes en cada apertura del sistema, conservando el 100% del historial).
   loadFullCollectionsFromClient().then(fullClient => {
     if (fullClient.hadExtraFromIdb) {
       notifyListeners({
@@ -833,12 +901,24 @@ export function initFirebaseAutoSync(
         vipOrders: fullClient.vipOrders,
       });
     }
-    // Descargar en paralelo: estado central del servidor + snapshot directo de tablas operativas desde Supabase
-    // (repartos, clientes de reparto, liquidaciones, VIP, pedidos, gastos, cortes llegan en ~200ms directo de Supabase)
+    const localTicketCount = fullClient.tickets.length;
+    const canUseFastDeltaStartup = localTicketCount > 0 && Boolean(lastServerVersion);
+
     return Promise.all([
-      fetchFromServerSync(false).then(remoteData => {
+      fetchFromServerSync(false, canUseFastDeltaStartup ? lastServerVersion! : undefined).then(remoteData => {
         if (remoteData) {
           handleIncomingRemoteData(remoteData);
+          const serverTicketCount = typeof remoteData._serverTicketCount === 'number' ? remoteData._serverTicketCount : 0;
+          // Si este dispositivo tiene menos tickets históricos que el servidor, jalar snapshot completo en segundo plano (gzip)
+          if (canUseFastDeltaStartup && serverTicketCount > localTicketCount + 5) {
+            setTimeout(() => {
+              if (!isPaymentTrafficPriorityActive()) {
+                fetchFromServerSync(false).then(fullRemote => {
+                  if (fullRemote) handleIncomingRemoteData(fullRemote);
+                }).catch(() => {});
+              }
+            }, 600);
+          }
         }
       }).catch(() => {}),
       fetchOperationalSnapshotFromSupabase().then(directSnap => {
@@ -847,13 +927,13 @@ export function initFirebaseAutoSync(
         }
       }).catch(() => {}),
     ]).then(() => {
-      // Vaciar cualquier registro genuinamente pendiente en outbox
       if (getSupabasePendingCount() > 0) {
         flushSupabaseOutbox().catch(() => {});
       }
     });
   }).catch(() => {
-    fetchFromServerSync(false).then(remoteData => {
+    const canDelta = loadTickets().length > 0 && Boolean(lastServerVersion);
+    fetchFromServerSync(false, canDelta ? lastServerVersion! : undefined).then(remoteData => {
       if (remoteData) handleIncomingRemoteData(remoteData);
     }).catch(() => {});
     fetchOperationalSnapshotFromSupabase().then(directSnap => {
@@ -861,12 +941,11 @@ export function initFirebaseAutoSync(
     }).catch(() => {});
   });
 
-  // 4. Auto-sincronización ultra-rápida:
-  //    - Delta directo Supabase (tablas calientes en 1 round-trip ~100ms) cada 3.5s
-  //    - Verificación ligera de versión servidor cada 4s (descarga SOLO ?since= delta si cambió)
+  // 4. Auto-sincronización ligera (cede inmediatamente el paso si hay un cobro activo en terminal)
   let coldPollCounter = 0;
   const checkAndSyncServerIfChanged = async (forcePull = false) => {
     try {
+      if (isPaymentTrafficPriorityActive() && !forcePull) return;
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden' && !forcePull) return;
       const prevVer = lastServerVersion;
       if (!forcePull) {
@@ -1502,8 +1581,9 @@ export async function fetchAndMergeCloud(forceHydrate = false): Promise<CloudSyn
 
   const runFetch = (async (): Promise<CloudSyncResult> => {
     try {
-      // 1. Obtener datos del servidor Express en tiempo real (o delta ligero si no es forceHydrate)
-      const serverData = await fetchFromServerSync(forceHydrate);
+      // 1. Obtener datos del servidor Express en tiempo real (usa delta ligero si ya hay historial local y no es forceHydrate)
+      const useDelta = !forceHydrate && loadTickets().length > 0 && Boolean(lastServerVersion);
+      const serverData = await fetchFromServerSync(forceHydrate, useDelta ? lastServerVersion! : undefined);
       if (serverData) {
         handleIncomingRemoteData(serverData);
       }

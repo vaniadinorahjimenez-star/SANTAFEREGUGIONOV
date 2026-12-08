@@ -84,7 +84,7 @@ async function cancelSpecificIntent(deviceId, intentId, authHeader) {
   if (!deviceId || !intentId) return { ok: false, status: 400, data: {} };
   const url = `${MP_BASE}/devices/${encodeURIComponent(deviceId)}/payment-intents/${encodeURIComponent(intentId)}`;
   try {
-    const res = await fetchWithTimeout(url, { method: 'DELETE', headers: authHeader });
+    const res = await fetchWithTimeout(url, { method: 'DELETE', headers: authHeader }, 3500);
     const data = await res.json().catch(() => ({}));
     return { ok: res.ok, status: res.status, data };
   } catch (err) {
@@ -99,7 +99,7 @@ async function setDeviceMode(deviceId, mode, authHeader) {
       method: 'PATCH',
       headers: authHeader,
       body: JSON.stringify({ operating_mode: mode })
-    });
+    }, 3500);
     const data = await res.json().catch(() => ({}));
     return { ok: res.ok, status: res.status, data };
   } catch (err) {
@@ -314,7 +314,7 @@ export async function handleMercadoPagoProxyAction(payload = {}) {
         method: 'POST',
         headers: authHeader,
         body: bodyStr
-      }, 8000);
+      }, 6500);
       const data = await mpRes.json().catch(() => ({}));
       return { mpRes, data };
     };
@@ -324,11 +324,11 @@ export async function handleMercadoPagoProxyAction(payload = {}) {
     // Auto-recover 1: Terminal was in STANDALONE mode -> switch to PDV & retry once
     if (!mpRes.ok && isOperatingModeError(mpRes.status, data)) {
       await setDeviceMode(deviceId, 'PDV', authHeader);
-      await delay(350);
+      await delay(150);
       ({ mpRes, data } = await sendCreate());
     }
 
-    // Auto-recover 2: HTTP 409 Conflict (queued/stuck intent on terminal) -> cancel known stuck intent & retry once
+    // Auto-recover 2: HTTP 409 Conflict (queued/stuck intent on terminal) -> cancel stuck intents in parallel & retry once
     if (!mpRes.ok && isBusyConflictError(mpRes.status, data)) {
       const candidates = [
         payload.previous_intent_id ? String(payload.previous_intent_id).trim() : '',
@@ -336,16 +336,17 @@ export async function handleMercadoPagoProxyAction(payload = {}) {
       ].filter((id, idx, arr) => id && arr.indexOf(id) === idx);
 
       let clearedAny = false;
-      for (const stuckId of candidates) {
-        const cancelRes = await cancelSpecificIntent(deviceId, stuckId, authHeader);
-        if (cancelRes.ok || cancelRes.status === 200 || cancelRes.status === 204) {
-          clearedAny = true;
-          break;
-        }
+      if (candidates.length > 0) {
+        const cancelResults = await Promise.allSettled(
+          candidates.map((stuckId) => cancelSpecificIntent(deviceId, stuckId, authHeader))
+        );
+        clearedAny = cancelResults.some(
+          (r) => r.status === 'fulfilled' && (r.value.ok || r.value.status === 200 || r.value.status === 204)
+        );
       }
 
       if (clearedAny) {
-        await delay(350);
+        await delay(150);
         ({ mpRes, data } = await sendCreate());
       }
     }

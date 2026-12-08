@@ -1,12 +1,16 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  Banknote,
+  Building2,
   Calendar,
   Check,
+  CheckCircle2,
   ChevronLeft,
   ChevronRight,
   Clock,
   Copy,
+  CreditCard,
   Edit3,
   MessageCircle,
   Minus,
@@ -14,11 +18,12 @@ import {
   Plus,
   Printer,
   Search,
+  ShoppingBag,
   Trash2,
   User,
   X
 } from 'lucide-react';
-import { BakeryOrder, BranchId, OrderItem, Settings } from '../../types';
+import { BakeryOrder, BranchId, OrderItem, SaleTicket, Settings } from '../../types';
 import { getTodayString, getTomorrowString, shiftLocalDate } from '../../utils/storage';
 import { playBeep, playCashSound } from '../../utils/audio';
 import {
@@ -33,6 +38,7 @@ import {
   printBakerBaguetteTicket,
   printCustomerBaguetteTicket
 } from '../../utils/baguetteTicketPrinter';
+import { MercadoPagoPaymentModal } from '../PosCounter/MercadoPagoPaymentModal';
 
 interface BaguetteOrdersManagerProps {
   orders: BakeryOrder[];
@@ -41,6 +47,7 @@ interface BaguetteOrdersManagerProps {
   onSaveOrder: (order: BakeryOrder) => void;
   onUpdateOrder: (order: BakeryOrder) => void;
   onDeleteOrder: (orderId: string) => void;
+  onSaveTicket?: (ticket: SaleTicket) => void;
 }
 
 const BRANCH_MAX_BAGUETTES_PER_HOUR: Record<BranchId, number> = {
@@ -66,13 +73,13 @@ const HOURLY_SLOTS: string[] = [
   '18:00'
 ];
 
-const DEFAULT_BAGUETTE_FLAVORS: Array<{ id: string; name: string }> = [
-  { id: 'bag_hierbas', name: 'Hierbas Finas' },
-  { id: 'bag_chile', name: 'Ajo con Chile' },
-  { id: 'bag_ajo', name: 'Ajo' },
-  { id: 'bag_parmesano', name: 'Parmesano' },
-  { id: 'bag_natural', name: 'Natural' },
-  { id: 'bag_ajonjoli', name: 'Ajonjolí' }
+const DEFAULT_BAGUETTE_FLAVORS: Array<{ id: string; name: string; dot: string; activeBg: string }> = [
+  { id: 'bag_hierbas', name: 'Hierbas Finas', dot: 'bg-emerald-500', activeBg: 'bg-emerald-50 border-emerald-400' },
+  { id: 'bag_chile', name: 'Ajo con Chile', dot: 'bg-rose-500', activeBg: 'bg-rose-50 border-rose-400' },
+  { id: 'bag_ajo', name: 'Ajo', dot: 'bg-amber-500', activeBg: 'bg-amber-50 border-amber-400' },
+  { id: 'bag_parmesano', name: 'Parmesano', dot: 'bg-yellow-500', activeBg: 'bg-yellow-50 border-yellow-400' },
+  { id: 'bag_natural', name: 'Natural', dot: 'bg-orange-400', activeBg: 'bg-orange-50 border-orange-400' },
+  { id: 'bag_ajonjoli', name: 'Ajonjolí', dot: 'bg-indigo-500', activeBg: 'bg-indigo-50 border-indigo-400' }
 ];
 
 const WEEKDAYS_ES = ['Domingo', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado'];
@@ -142,9 +149,20 @@ function extractOrderNumber(order: BakeryOrder): number {
   if (typeof order.baguetteOrderNumber === 'number' && order.baguetteOrderNumber > 0) {
     return order.baguetteOrderNumber;
   }
+  const seqMatch = (order.folio || '').match(/BAG-[A-Z]+-(?:\d{8}-)?(\d+)/i);
+  if (seqMatch) return parseInt(seqMatch[1], 10) || 1;
   const m = (order.folio || '').match(/(\d+)$/);
   return m ? parseInt(m[1], 10) || 1 : 1;
 }
+
+function getFlavorStyle(flavorName: string) {
+  const found = DEFAULT_BAGUETTE_FLAVORS.find(
+    f => f.name.toLowerCase() === flavorName.trim().toLowerCase()
+  );
+  return found || { dot: 'bg-teal-500', activeBg: 'bg-teal-50 border-teal-400' };
+}
+
+type PaymentMethodChoice = 'efectivo' | 'tarjeta' | 'transferencia';
 
 export const BaguetteOrdersManager: React.FC<BaguetteOrdersManagerProps> = ({
   orders,
@@ -152,7 +170,8 @@ export const BaguetteOrdersManager: React.FC<BaguetteOrdersManagerProps> = ({
   settings,
   onSaveOrder,
   onUpdateOrder,
-  onDeleteOrder
+  onDeleteOrder,
+  onSaveTicket
 }) => {
   const todayStr = getTodayString();
   const tomorrowStr = getTomorrowString();
@@ -180,10 +199,10 @@ export const BaguetteOrdersManager: React.FC<BaguetteOrdersManagerProps> = ({
   // Fecha seleccionada para programar y consultar pedidos
   const [selectedDate, setSelectedDate] = useState<string>(todayStr);
 
-  // Capacidad independiente por sucursal (El Refugio: 140/hr, Zakia: 100/hr) — sin hornos compartidos
+  // Capacidad independiente por sucursal (El Refugio: 140/hr, Zakia: 100/hr)
   const branchMaxPerHour = getBranchMaxBaguettesPerHour(selectedBranch);
 
-  // Alcance del Ticket de Panaderos: por defecto la sucursal activa (hornos independientes), con opción de ver ambas
+  // Alcance del Acumulado y Ticket de Panaderos
   const [bakerTicketScope, setBakerTicketScope] = useState<'branch' | 'todas'>('branch');
   const [bakerHourFilter, setBakerHourFilter] = useState<string>('todos');
 
@@ -197,9 +216,19 @@ export const BaguetteOrdersManager: React.FC<BaguetteOrdersManagerProps> = ({
   const [newFlavorInput, setNewFlavorInput] = useState<string>('');
   const [notes, setNotes] = useState<string>('');
   const [formError, setFormError] = useState<string>('');
+  const [capNotice, setCapNotice] = useState<string>('');
   const [toastNotice, setToastNotice] = useState<string>('');
   const [copiedBakerText, setCopiedBakerText] = useState<boolean>(false);
   const [lastSavedOrder, setLastSavedOrder] = useState<BakeryOrder | null>(null);
+
+  // Estado del Modal de Cobro directo en Pedidos Baguettes
+  const [checkoutOrder, setCheckoutOrder] = useState<BakeryOrder | null>(null);
+  const [checkoutIsNew, setCheckoutIsNew] = useState<boolean>(false);
+  const [checkoutMethod, setCheckoutMethod] = useState<PaymentMethodChoice>('efectivo');
+  const [cashReceivedInput, setCashReceivedInput] = useState<string>('');
+  const [transferRefInput, setTransferRefInput] = useState<string>('');
+  const [autoPrintAfterPay, setAutoPrintAfterPay] = useState<boolean>(true);
+  const [mpModalOpen, setMpModalOpen] = useState<boolean>(false);
 
   // Filtros de la lista de pedidos y matriz de acumulados
   const [searchQuery, setSearchQuery] = useState<string>('');
@@ -210,7 +239,7 @@ export const BaguetteOrdersManager: React.FC<BaguetteOrdersManagerProps> = ({
 
   const showToast = (msg: string) => {
     setToastNotice(msg);
-    setTimeout(() => setToastNotice(''), 3200);
+    setTimeout(() => setToastNotice(''), 3400);
   };
 
   // Todos los pedidos de baguettes registrados
@@ -230,7 +259,7 @@ export const BaguetteOrdersManager: React.FC<BaguetteOrdersManagerProps> = ({
       .sort((a, b) => extractOrderNumber(a) - extractOrderNumber(b));
   }, [dateBaguetteOrders, selectedBranch]);
 
-  // Próximas fechas que ya tienen pedidos de baguettes (acceso rápido)
+  // Próximas fechas que ya tienen pedidos de baguettes
   const scheduledDatesSummary = useMemo(() => {
     const map = new Map<string, { date: string; orders: number; pieces: number }>();
     allBaguetteOrders.forEach(o => {
@@ -243,7 +272,7 @@ export const BaguetteOrdersManager: React.FC<BaguetteOrdersManagerProps> = ({
     return Array.from(map.values())
       .filter(item => item.date >= todayStr)
       .sort((a, b) => a.date.localeCompare(b.date))
-      .slice(0, 8);
+      .slice(0, 6);
   }, [allBaguetteOrders, todayStr]);
 
   // Siguiente número de pedido automático empezando en 1 por sucursal y fecha
@@ -253,7 +282,7 @@ export const BaguetteOrdersManager: React.FC<BaguetteOrdersManagerProps> = ({
     return maxNum + 1;
   }, [branchDateOrders]);
 
-  // Lista completa de sabores visibles en el formulario (default + personalizados + los usados ese día)
+  // Lista completa de sabores visibles en el formulario
   const availableFlavors = useMemo(() => {
     const names = new Set<string>(DEFAULT_BAGUETTE_FLAVORS.map(f => f.name));
     customFlavors.forEach(f => {
@@ -270,8 +299,7 @@ export const BaguetteOrdersManager: React.FC<BaguetteOrdersManagerProps> = ({
     return Array.from(names);
   }, [customFlavors, dateBaguetteOrders, flavorQuantities]);
 
-  // Cálculo de ocupación por horario independiente por sucursal (El Refugio: máx 140/hr, Zakia: máx 100/hr)
-  // Si estamos editando un pedido, excluimos sus piezas actuales para validar correctamente el espacio real.
+  // Cálculo base de ocupación por horario (pedidos ya guardados, excluyendo el que se está editando)
   const hourlyCapacityMap = useMemo(() => {
     const map: Record<
       string,
@@ -323,7 +351,7 @@ export const BaguetteOrdersManager: React.FC<BaguetteOrdersManagerProps> = ({
     return map;
   }, [dateBaguetteOrders, selectedBranch, branchMaxPerHour, editingOrderId]);
 
-  // Total de baguettes que está armando el usuario en el formulario
+  // Total de baguettes que se están cargando en el formulario ahora mismo
   const formTotalPieces = useMemo(() => {
     return (Object.values(flavorQuantities) as number[]).reduce(
       (sum: number, q: number) => sum + Math.max(0, Number(q) || 0),
@@ -331,16 +359,15 @@ export const BaguetteOrdersManager: React.FC<BaguetteOrdersManagerProps> = ({
     );
   }, [flavorQuantities]);
 
-  // Primer horario disponible con capacidad suficiente para las piezas del pedido (o al menos 1)
-  const firstAvailableSlotForForm = useMemo(() => {
-    const needed = Math.max(1, formTotalPieces);
-    const exactFit = HOURLY_SLOTS.find(h => hourlyCapacityMap[h].remaining >= needed);
-    if (exactFit) return exactFit;
-    return HOURLY_SLOTS.find(h => !hourlyCapacityMap[h].isFull) || HOURLY_SLOTS[0];
-  }, [hourlyCapacityMap, formTotalPieces]);
+  const formTotalAmount = formTotalPieces * BAGUETTE_UNIT_PRICE;
 
-  // Al cambiar de fecha o cuando el horario seleccionado ya se llenó (y no estamos editando),
-  // avanzar automáticamente al siguiente horario con cupo disponible
+  // Desglose de sabores activos en el formulario (para el panel Vista Cliente)
+  const selectedFlavorEntries = useMemo(() => {
+    return (Object.entries(flavorQuantities) as Array<[string, number]>)
+      .filter(([, q]) => q > 0);
+  }, [flavorQuantities]);
+
+  // Al cambiar de fecha o cuando el horario seleccionado ya se llenó, avanzar al siguiente horario libre
   useEffect(() => {
     if (editingOrderId) return;
     const currentSlotInfo = hourlyCapacityMap[selectedHour];
@@ -353,29 +380,60 @@ export const BaguetteOrdersManager: React.FC<BaguetteOrdersManagerProps> = ({
   }, [selectedDate, hourlyCapacityMap, selectedHour, editingOrderId]);
 
   const currentSlotInfo = hourlyCapacityMap[selectedHour] || hourlyCapacityMap[HOURLY_SLOTS[0]];
+  // Cupo restante EN TIEMPO REAL descontando lo que ya se está capturando en el pedido actual
+  const liveSlotRemaining = Math.max(0, currentSlotInfo.remaining - formTotalPieces);
   const exceedsSelectedSlot = formTotalPieces > currentSlotInfo.remaining;
-  const nextFittingSlot = useMemo(() => {
-    if (!exceedsSelectedSlot) return null;
-    return HOURLY_SLOTS.find(h => h !== selectedHour && hourlyCapacityMap[h].remaining >= formTotalPieces) || null;
-  }, [exceedsSelectedSlot, selectedHour, hourlyCapacityMap, formTotalPieces]);
+  const liveUsedPct = Math.min(
+    100,
+    Math.round(((currentSlotInfo.used + Math.min(formTotalPieces, currentSlotInfo.remaining)) / branchMaxPerHour) * 100)
+  );
 
-  // Helpers de cantidad de sabores
-  const setFlavorQty = (flavor: string, qty: number) => {
-    const clean = Math.max(0, Math.min(branchMaxPerHour, isNaN(qty) ? 0 : Math.round(qty)));
+  const nextFittingSlot = useMemo(() => {
+    const needed = Math.max(1, formTotalPieces);
+    return HOURLY_SLOTS.find(h => h !== selectedHour && hourlyCapacityMap[h].remaining >= needed) || null;
+  }, [selectedHour, hourlyCapacityMap, formTotalPieces]);
+
+  // Helpers de cantidad de sabores CON DESCUENTO Y TOPE EN TIEMPO REAL contra el cupo disponible del horario
+  const setFlavorQty = (flavor: string, rawQty: number) => {
+    const requested = Math.max(0, isNaN(rawQty) ? 0 : Math.round(rawQty));
+    const currentForFlavor = flavorQuantities[flavor] || 0;
+    const otherFlavorsTotal = Math.max(0, formTotalPieces - currentForFlavor);
+    const maxAllowedForFlavor = Math.max(0, currentSlotInfo.remaining - otherFlavorsTotal);
+
+    let finalQty = requested;
+    if (requested > maxAllowedForFlavor) {
+      finalQty = maxAllowedForFlavor;
+      playBeep(360, 'sawtooth', 0.05);
+      setCapNotice(
+        maxAllowedForFlavor === 0
+          ? `Ya no quedan lugares en ${formatHourLabel12(selectedHour)} (0 disponibles). Cambia de hora para cargar más.`
+          : `Ajustado a ${maxAllowedForFlavor} pzs: se agotó el cupo de ${formatHourLabel12(selectedHour)} (quedan 0 disponibles).`
+      );
+    } else {
+      setCapNotice('');
+    }
+
     setFormError('');
     setFlavorQuantities(prev => {
-      if (clean === 0) {
+      if (finalQty === 0) {
         const next = { ...prev };
         delete next[flavor];
         return next;
       }
-      return { ...prev, [flavor]: clean };
+      return { ...prev, [flavor]: finalQty };
     });
   };
 
   const adjustFlavorQty = (flavor: string, delta: number) => {
-    playBeep(delta > 0 ? 720 : 520, 'sine', 0.03);
     const current = flavorQuantities[flavor] || 0;
+    if (delta > 0 && liveSlotRemaining <= 0) {
+      playBeep(360, 'sawtooth', 0.05);
+      setCapNotice(
+        `Sin lugares disponibles en ${formatHourLabel12(selectedHour)}. Elige otro horario para agregar más baguettes.`
+      );
+      return;
+    }
+    playBeep(delta > 0 ? 740 : 520, 'sine', 0.03);
     setFlavorQty(flavor, current + delta);
   };
 
@@ -385,7 +443,9 @@ export const BaguetteOrdersManager: React.FC<BaguetteOrdersManagerProps> = ({
     if (!availableFlavors.some(f => f.toLowerCase() === clean.toLowerCase())) {
       setCustomFlavors(prev => [...prev, clean]);
     }
-    setFlavorQty(clean, (flavorQuantities[clean] || 0) + 1);
+    if (liveSlotRemaining > 0) {
+      setFlavorQty(clean, (flavorQuantities[clean] || 0) + 1);
+    }
     setNewFlavorInput('');
   };
 
@@ -396,53 +456,54 @@ export const BaguetteOrdersManager: React.FC<BaguetteOrdersManagerProps> = ({
     setFlavorQuantities({});
     setNotes('');
     setFormError('');
+    setCapNotice('');
     if (keepHour) setSelectedHour(keepHour);
   };
 
-  const saveCurrentOrder = (andPrintCustomerTicket = false) => {
+  // Construye el objeto BakeryOrder validado desde el formulario actual
+  const buildValidatedOrderFromForm = (): { order: BakeryOrder; isEdit: boolean } | null => {
     const cleanName = customerName.trim();
     if (!cleanName) {
-      setFormError('Escribe el nombre del cliente.');
-      return;
+      setFormError('Escribe el nombre del cliente para continuar.');
+      return null;
     }
     if (formTotalPieces <= 0) {
-      setFormError('Selecciona al menos 1 baguette en algún sabor.');
-      return;
+      setFormError('Selecciona al menos 1 baguette.');
+      return null;
     }
     if (formTotalPieces > branchMaxPerHour) {
       setFormError(
-        `En ${getBranchDisplayName(selectedBranch)} un solo horario acepta máximo ${branchMaxPerHour} baguettes. Divide el pedido en dos horarios.`
+        `En ${getBranchDisplayName(selectedBranch)} cada horario acepta máximo ${branchMaxPerHour} baguettes.`
       );
-      return;
+      return null;
     }
     if (exceedsSelectedSlot) {
       setFormError(
         `El horario de ${currentSlotInfo.hourLabel} solo tiene ${currentSlotInfo.remaining} baguettes disponibles.`
       );
-      return;
+      return null;
     }
 
-    const items: OrderItem[] = (Object.entries(flavorQuantities) as Array<[string, number]>)
-      .filter(([, qty]) => qty > 0)
-      .map(([flavor, qty]) => {
-        const cleanQty = Number(qty);
-        return {
-          breadId: `bag_${flavor.toLowerCase().replace(/[^a-z0-9]+/g, '_')}`,
-          name: flavor,
-          category: 'Baguettes',
-          quantity: cleanQty,
-          unitPrice: BAGUETTE_UNIT_PRICE,
-          total: cleanQty * BAGUETTE_UNIT_PRICE,
-          unit: 'PZ'
-        };
-      });
+    const items: OrderItem[] = selectedFlavorEntries.map(([flavor, qty]) => {
+      const cleanQty = Number(qty);
+      return {
+        breadId: `bag_${flavor.toLowerCase().replace(/[^a-z0-9]+/g, '_')}`,
+        name: flavor,
+        category: 'Baguettes',
+        quantity: cleanQty,
+        unitPrice: BAGUETTE_UNIT_PRICE,
+        total: cleanQty * BAGUETTE_UNIT_PRICE,
+        unit: 'PZ'
+      };
+    });
 
     const computedOrderTotal = formTotalPieces * BAGUETTE_UNIT_PRICE;
 
     if (editingOrderId) {
       const existing = allBaguetteOrders.find(o => o.id === editingOrderId);
       if (existing) {
-        const existingDeposit = Number(existing.deposit) || 0;
+        const existingPaid = existing.paymentStatus === 'pagado';
+        const existingDeposit = existingPaid ? computedOrderTotal : Number(existing.deposit) || 0;
         const updated: BakeryOrder = {
           ...existing,
           customerName: cleanName,
@@ -452,28 +513,23 @@ export const BaguetteOrdersManager: React.FC<BaguetteOrdersManagerProps> = ({
           branch: selectedBranch,
           items,
           total: computedOrderTotal,
-          pendingAmount: Math.max(0, computedOrderTotal - existingDeposit),
+          deposit: existingDeposit,
+          pendingAmount: existingPaid ? 0 : Math.max(0, computedOrderTotal - existingDeposit),
           notes: notes.trim() || undefined
         };
-        onUpdateOrder(updated);
-        setLastSavedOrder(updated);
-        playCashSound();
-        const paddedNum = formatBaguetteOrderNumber(extractOrderNumber(updated));
-        showToast(`Pedido #${paddedNum} actualizado (${formTotalPieces} baguettes · $${computedOrderTotal.toFixed(2)})`);
-        if (andPrintCustomerTicket) {
-          printCustomerBaguetteTicket(updated, settings);
-        }
-        resetForm();
-        return;
+        return { order: updated, isEdit: true };
       }
     }
 
     const assignedNumber = nextOrderNumber;
     const paddedNumber = formatBaguetteOrderNumber(assignedNumber);
     const branchCode = selectedBranch === 'zakia' ? 'ZAK' : 'REF';
+    const dateCompact = selectedDate.replace(/-/g, '');
+    const uniqueTail = String(Date.now()).slice(-4);
     const newOrder: BakeryOrder = {
-      id: `bag_${selectedDate}_${selectedBranch}_${assignedNumber}_${Date.now()}`,
-      folio: `BAG-${branchCode}-${paddedNumber}`,
+      id: `bag_${dateCompact}_${selectedBranch}_${assignedNumber}_${Date.now()}`,
+      // Folio único por fecha y sufijo: evita que borrar un pedido #00001 de prueba bloquee futuros #00001 en deletedOrderIds
+      folio: `BAG-${branchCode}-${dateCompact}-${paddedNumber}-${uniqueTail}`,
       baguetteOrderNumber: assignedNumber,
       branch: selectedBranch,
       origin: 'pedidos_baguettes',
@@ -494,18 +550,11 @@ export const BaguetteOrdersManager: React.FC<BaguetteOrdersManagerProps> = ({
       createdAt: new Date().toISOString()
     };
 
-    onSaveOrder(newOrder);
-    setLastSavedOrder(newOrder);
-    playCashSound();
-    showToast(
-      `Pedido #${paddedNumber} guardado · ${cleanName} (${formTotalPieces} baguettes para las ${formatHourLabel12(selectedHour)})`
-    );
-    if (andPrintCustomerTicket) {
-      printCustomerBaguetteTicket(newOrder, settings);
-    }
+    return { order: newOrder, isEdit: false };
+  };
 
-    // Si este horario se llenó exactamente al llegar al límite de la sucursal, mover al siguiente horario disponible
-    const willBeFull = currentSlotInfo.used + formTotalPieces >= branchMaxPerHour;
+  const advanceSlotAfterSave = (savedPieces: number) => {
+    const willBeFull = currentSlotInfo.used + savedPieces >= branchMaxPerHour;
     if (willBeFull) {
       const nextOpen = HOURLY_SLOTS.find(
         h => h !== selectedHour && hourlyCapacityMap[h].remaining > 0
@@ -514,6 +563,177 @@ export const BaguetteOrdersManager: React.FC<BaguetteOrdersManagerProps> = ({
     } else {
       resetForm(selectedHour);
     }
+  };
+
+  const saveCurrentOrder = (andPrintCustomerTicket = false) => {
+    const built = buildValidatedOrderFromForm();
+    if (!built) return;
+
+    const { order, isEdit } = built;
+    const paddedNum = formatBaguetteOrderNumber(extractOrderNumber(order));
+
+    if (isEdit) {
+      onUpdateOrder(order);
+      setLastSavedOrder(order);
+      playCashSound();
+      showToast(`Pedido #${paddedNum} actualizado (${getOrderTotalPieces(order)} pzs · $${order.total.toFixed(2)})`);
+      if (andPrintCustomerTicket) {
+        printCustomerBaguetteTicket(order, settings);
+      }
+      resetForm();
+      return;
+    }
+
+    onSaveOrder(order);
+    setLastSavedOrder(order);
+    playCashSound();
+    showToast(
+      `Pedido #${paddedNum} guardado · ${order.customerName} (${getOrderTotalPieces(order)} pzs · ${formatHourLabel12(order.deliveryTime)})`
+    );
+    if (andPrintCustomerTicket) {
+      printCustomerBaguetteTicket(order, settings);
+    }
+    advanceSlotAfterSave(getOrderTotalPieces(order));
+  };
+
+  // Abre el modal de cobro para el pedido que se está capturando
+  const handleStartCheckoutFromForm = () => {
+    const built = buildValidatedOrderFromForm();
+    if (!built) return;
+    playBeep(760, 'sine', 0.04);
+    const totalAmt = getOrderTotalAmount(built.order);
+    setCheckoutOrder(built.order);
+    setCheckoutIsNew(!built.isEdit);
+    setCheckoutMethod('efectivo');
+    setCashReceivedInput(String(totalAmt));
+    setTransferRefInput('');
+    setAutoPrintAfterPay(true);
+  };
+
+  // Abre el modal de cobro para un pedido existente en la lista
+  const handleStartCheckoutExisting = (order: BakeryOrder) => {
+    playBeep(760, 'sine', 0.04);
+    const totalAmt = getOrderTotalAmount(order);
+    setCheckoutOrder(order);
+    setCheckoutIsNew(false);
+    setCheckoutMethod('efectivo');
+    setCashReceivedInput(String(totalAmt));
+    setTransferRefInput('');
+    setAutoPrintAfterPay(true);
+  };
+
+  // Completa el cobro: marca el pedido como PAGADO, genera SaleTicket en caja y opcionalmente imprime el ticket cliente
+  const completeOrderPayment = (
+    method: PaymentMethodChoice,
+    extra?: {
+      amountPaid?: number;
+      change?: number;
+      authCode?: string;
+      last4?: string;
+      reference?: string;
+    }
+  ) => {
+    if (!checkoutOrder) return;
+    const orderTotal = getOrderTotalAmount(checkoutOrder);
+    const orderPieces = getOrderTotalPieces(checkoutOrder);
+    const now = new Date();
+    const paidOrder: BakeryOrder = {
+      ...checkoutOrder,
+      total: orderTotal,
+      deposit: orderTotal,
+      collectedAmount: orderTotal,
+      pendingAmount: 0,
+      paymentStatus: 'pagado',
+      paidDate: getTodayString(),
+      paidMethod: method === 'tarjeta' ? 'mercadopago' : method,
+      paidReference: extra?.authCode || extra?.reference || undefined
+    };
+
+    if (checkoutIsNew) {
+      onSaveOrder(paidOrder);
+      advanceSlotAfterSave(orderPieces);
+    } else {
+      onUpdateOrder(paidOrder);
+      if (editingOrderId === paidOrder.id) {
+        resetForm();
+      }
+    }
+
+    // Registrar la venta en caja (SaleTicket) para Corte de Turno, Historial y Socios
+    if (onSaveTicket) {
+      const hourNum = now.getHours();
+      const shift: 'turno1' | 'turno2' = hourNum < 15 ? 'turno1' : 'turno2';
+      const paddedOrderNum = formatBaguetteOrderNumber(extractOrderNumber(paidOrder));
+      const ticketFolio = `BAG-${paddedOrderNum}-${String(Date.now()).slice(-4)}`;
+      const amountPaid = extra?.amountPaid !== undefined ? extra.amountPaid : orderTotal;
+      const change = extra?.change !== undefined ? extra.change : Math.max(0, amountPaid - orderTotal);
+
+      const saleTicket: SaleTicket = {
+        id: `tkt_bag_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        folio: ticketFolio,
+        branch: getOrderBranch(paidOrder),
+        timestamp: now.toISOString(),
+        date: getTodayString(),
+        time: now.toLocaleTimeString('es-MX', { hour: '2-digit', minute: '2-digit', hour12: false }),
+        items: (paidOrder.items || [])
+          .filter(it => (Number(it.quantity) || 0) > 0)
+          .map((it, idx) => {
+            const qty = Number(it.quantity) || 0;
+            const unit = Number(it.unitPrice) > 0 ? Number(it.unitPrice) : BAGUETTE_UNIT_PRICE;
+            return {
+              id: `${it.breadId || 'bag'}_${idx}`,
+              productId: it.breadId || `bag_${idx}`,
+              name: `Baguette ${it.name} (Ped #${paddedOrderNum})`,
+              price: unit,
+              quantity: qty,
+              total: qty * unit
+            };
+          }),
+        subtotal: orderTotal,
+        discount: 0,
+        total: orderTotal,
+        paymentMethod: method === 'efectivo' ? 'efectivo' : 'tarjeta',
+        ...(method === 'tarjeta'
+          ? {
+              cardTerminal: 'mercadopago' as const,
+              cardAuthCode: extra?.authCode,
+              cardLast4: extra?.last4,
+              cardReference: extra?.reference || paidOrder.folio
+            }
+          : {}),
+        ...(method === 'transferencia'
+          ? {
+              cardTerminal: 'otro' as const,
+              cardAuthCode: extra?.reference ? `TRANSF-${extra.reference}` : 'TRANSFERENCIA',
+              cardReference: extra?.reference || `TRANSF-${paidOrder.folio}`
+            }
+          : {}),
+        amountPaid,
+        change,
+        customerName: paidOrder.customerName,
+        customerPhone: paidOrder.customerPhone || undefined,
+        pointsEarned: 0,
+        pointsRedeemed: 0,
+        cashier: 'Pedidos Baguettes',
+        shift
+      };
+      onSaveTicket(saleTicket);
+    }
+
+    setLastSavedOrder(paidOrder);
+    playCashSound();
+    const paddedNum = formatBaguetteOrderNumber(extractOrderNumber(paidOrder));
+    const methodLabel =
+      method === 'efectivo' ? 'Efectivo' : method === 'tarjeta' ? 'Tarjeta Terminal' : 'Transferencia';
+    showToast(`Pedido #${paddedNum} COBRADO ($${orderTotal.toFixed(2)} · ${methodLabel})`);
+
+    if (autoPrintAfterPay) {
+      printCustomerBaguetteTicket(paidOrder, settings);
+    }
+
+    setMpModalOpen(false);
+    setCheckoutOrder(null);
+    setCheckoutIsNew(false);
   };
 
   const handleSubmitOrder = (e: React.FormEvent) => {
@@ -537,6 +757,7 @@ export const BaguetteOrdersManager: React.FC<BaguetteOrdersManagerProps> = ({
     });
     setFlavorQuantities(qtyMap);
     setFormError('');
+    setCapNotice('');
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
@@ -560,7 +781,7 @@ export const BaguetteOrdersManager: React.FC<BaguetteOrdersManagerProps> = ({
     onDeleteOrder(order.id);
     if (editingOrderId === order.id) resetForm();
     setConfirmDeleteId(null);
-    showToast(`Pedido #${extractOrderNumber(order)} eliminado`);
+    showToast(`Pedido #${formatBaguetteOrderNumber(extractOrderNumber(order))} eliminado`);
   };
 
   const changeDateByDays = (delta: number) => {
@@ -689,7 +910,6 @@ export const BaguetteOrdersManager: React.FC<BaguetteOrdersManagerProps> = ({
     };
   }, [dateBaguetteOrders, bakerTicketScope, selectedBranch, bakerHourFilter, selectedDate]);
 
-  // Horarios que tienen pedidos hoy (para el filtro de horario del ticket panadero)
   const activeHoursForBakerFilter = useMemo(() => {
     const set = new Set<string>();
     dateBaguetteOrders.forEach(o => {
@@ -705,14 +925,22 @@ export const BaguetteOrdersManager: React.FC<BaguetteOrdersManagerProps> = ({
     let zakiaPieces = 0;
     let refugioOrders = 0;
     let zakiaOrders = 0;
+    let paidAmount = 0;
+    let pendingAmount = 0;
     dateBaguetteOrders.forEach(o => {
       const qty = getOrderTotalPieces(o);
-      if (getOrderBranch(o) === 'zakia') {
+      const amt = getOrderTotalAmount(o);
+      const b = getOrderBranch(o);
+      if (b === 'zakia') {
         zakiaPieces += qty;
         zakiaOrders += 1;
       } else {
         refugioPieces += qty;
         refugioOrders += 1;
+      }
+      if (b === selectedBranch) {
+        if (o.paymentStatus === 'pagado') paidAmount += amt;
+        else pendingAmount += amt;
       }
     });
     return {
@@ -721,11 +949,13 @@ export const BaguetteOrdersManager: React.FC<BaguetteOrdersManagerProps> = ({
       refugioOrders,
       zakiaOrders,
       totalPieces: refugioPieces + zakiaPieces,
-      totalOrders: refugioOrders + zakiaOrders
+      totalOrders: refugioOrders + zakiaOrders,
+      paidAmount,
+      pendingAmount
     };
-  }, [dateBaguetteOrders]);
+  }, [dateBaguetteOrders, selectedBranch]);
 
-  // Acumulado sincronizado del día por HORA y por TIPO (para la tabla horaria y las tarjetas de total diario)
+  // Acumulado sincronizado del día por HORA y por TIPO
   const accumulationMatrix = useMemo(() => {
     const scopedOrders = dateBaguetteOrders.filter(o =>
       bakerTicketScope === 'branch' ? getOrderBranch(o) === selectedBranch : true
@@ -878,6 +1108,9 @@ export const BaguetteOrdersManager: React.FC<BaguetteOrdersManagerProps> = ({
       })
       .join('\n');
 
+    const statusPayLine =
+      order.paymentStatus === 'pagado' ? 'Estado de pago: *PAGADO*' : 'Estado de pago: Pendiente al recoger';
+
     const msg = [
       `*PANADERÍA SANTA FÉ — ${getBranchDisplayName(order.branch).toUpperCase()}*`,
       `Tel. El Refugio: ${refugioPhone}`,
@@ -889,6 +1122,7 @@ export const BaguetteOrdersManager: React.FC<BaguetteOrdersManagerProps> = ({
       itemsText,
       `Total piezas: ${totalPzs} baguettes ($${BAGUETTE_UNIT_PRICE} c/u)`,
       `*TOTAL: $${totalAmt.toFixed(2)}*`,
+      statusPayLine,
       order.notes ? `Nota: ${order.notes}` : '',
       `Por favor, pase a recoger su pedido a tiempo en el horario indicado (presentando el #${paddedNum}).`,
       `¡Gracias por su preferencia y felices fiestas!`
@@ -904,8 +1138,19 @@ export const BaguetteOrdersManager: React.FC<BaguetteOrdersManagerProps> = ({
     openExternalLink(url);
   };
 
+  const activeOrderNumDisplay = editingOrderId
+    ? formatBaguetteOrderNumber(
+        extractOrderNumber(allBaguetteOrders.find(o => o.id === editingOrderId) || ({} as BakeryOrder))
+      )
+    : formatBaguetteOrderNumber(nextOrderNumber);
+
+  const checkoutTotalAmount = checkoutOrder ? getOrderTotalAmount(checkoutOrder) : 0;
+  const cashReceivedNum = parseFloat(cashReceivedInput) || 0;
+  const cashChange = Math.max(0, cashReceivedNum - checkoutTotalAmount);
+  const cashIsSufficient = cashReceivedNum >= checkoutTotalAmount;
+
   return (
-    <div className="max-w-[1440px] mx-auto pb-8 space-y-4">
+    <div className="max-w-[1440px] mx-auto pb-8 space-y-3">
       {/* Notificación breve no bloqueante */}
       {toastNotice && (
         <div className="fixed top-16 right-4 z-50 bg-slate-900 text-white px-4 py-2.5 rounded-xl shadow-lg border border-slate-700 text-xs font-semibold flex items-center gap-2">
@@ -914,272 +1159,257 @@ export const BaguetteOrdersManager: React.FC<BaguetteOrdersManagerProps> = ({
         </div>
       )}
 
-      {/* 1. CABECERA DEL MÓDULO: TÍTULO, SELECTOR DE CENTRO (EL REFUGIO / ZAKIA) Y FECHAS */}
-      <section className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 space-y-4">
-        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
-          <div>
-            <h1 className="text-xl sm:text-2xl font-bold text-slate-900 tracking-tight">
+      {/* ===================================================================== */}
+      {/* 1. BARRA SUPERIOR COMPACTA (SUCURSAL + FECHA + TOTAL DEL DÍA)          */}
+      {/* ===================================================================== */}
+      <section className="bg-white rounded-xl border border-slate-200 px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <div className="flex items-center gap-1.5">
+            <span className="w-2.5 h-2.5 rounded-full bg-[#D95D39]" />
+            <h1 className="text-base sm:text-lg font-black text-slate-900 tracking-tight leading-none">
               Pedidos Baguettes
             </h1>
-            <p className="text-xs sm:text-sm text-slate-500 mt-0.5 tabular-nums">
-              Hornos independientes · El Refugio: máx. {BRANCH_MAX_BAGUETTES_PER_HOUR.refugio}/hr · Zakia: máx. {BRANCH_MAX_BAGUETTES_PER_HOUR.zakia}/hr
-              <span className="mx-1.5" aria-hidden="true">·</span>
-              {formatFriendlyDateEs(selectedDate)}
-              <span className="mx-1.5" aria-hidden="true">·</span>
-              Total día: <strong className="text-slate-900">{daySummary.totalPieces} pzs</strong> ({daySummary.totalOrders} pedidos)
-            </p>
           </div>
 
-          {/* Selector de Centro: El Refugio / Zakia */}
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="text-xs font-semibold text-slate-500">Centro:</span>
-            <div className="inline-flex items-center p-1 bg-slate-100 rounded-xl border border-slate-200">
-              <button
-                type="button"
-                id="baguettes-branch-refugio"
-                onClick={() => {
-                  playBeep(680, 'sine', 0.03);
-                  setSelectedBranch('refugio');
-                  setHourListFilter('todos');
-                }}
-                className={`px-3.5 py-2 rounded-lg text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap cursor-pointer ${
-                  selectedBranch === 'refugio'
-                    ? 'bg-[#D95D39] text-white shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                El Refugio ({daySummary.refugioPieces} pzs)
-              </button>
-              <button
-                type="button"
-                id="baguettes-branch-zakia"
-                onClick={() => {
-                  playBeep(680, 'sine', 0.03);
-                  setSelectedBranch('zakia');
-                  setHourListFilter('todos');
-                }}
-                className={`px-3.5 py-2 rounded-lg text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap cursor-pointer ${
-                  selectedBranch === 'zakia'
-                    ? 'bg-emerald-700 text-white shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                Zakia ({daySummary.zakiaPieces} pzs)
-              </button>
-            </div>
+          {/* Selector de Centro */}
+          <div className="inline-flex items-center p-0.5 bg-slate-100 rounded-lg border border-slate-200">
+            <button
+              type="button"
+              id="baguettes-branch-refugio"
+              onClick={() => {
+                playBeep(680, 'sine', 0.03);
+                setSelectedBranch('refugio');
+                setHourListFilter('todos');
+                setCapNotice('');
+              }}
+              className={`px-2.5 py-1 rounded-md text-xs font-bold transition-colors whitespace-nowrap cursor-pointer ${
+                selectedBranch === 'refugio'
+                  ? 'bg-[#D95D39] text-white shadow-2xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              El Refugio ({daySummary.refugioPieces})
+            </button>
+            <button
+              type="button"
+              id="baguettes-branch-zakia"
+              onClick={() => {
+                playBeep(680, 'sine', 0.03);
+                setSelectedBranch('zakia');
+                setHourListFilter('todos');
+                setCapNotice('');
+              }}
+              className={`px-2.5 py-1 rounded-md text-xs font-bold transition-colors whitespace-nowrap cursor-pointer ${
+                selectedBranch === 'zakia'
+                  ? 'bg-emerald-700 text-white shadow-2xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Zakia ({daySummary.zakiaPieces})
+            </button>
           </div>
         </div>
 
-        {/* Barra de Fechas (Hoy, Mañana, Pasado, Flechas y Calendario) */}
-        <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <div className="inline-flex items-center p-1 bg-slate-100 rounded-xl border border-slate-200">
+        {/* Selector compacto de Fecha */}
+        <div className="flex flex-wrap items-center gap-1.5">
+          <div className="inline-flex items-center p-0.5 bg-slate-100 rounded-lg border border-slate-200">
+            {[
+              { label: 'Hoy', val: todayStr },
+              { label: 'Mañana', val: tomorrowStr },
+              { label: 'Pasado', val: dayAfterStr }
+            ].map(d => (
               <button
+                key={d.val}
                 type="button"
                 onClick={() => {
-                  setSelectedDate(todayStr);
+                  setSelectedDate(d.val);
                   setHourListFilter('todos');
                   setBakerHourFilter('todos');
+                  setCapNotice('');
                 }}
-                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
-                  selectedDate === todayStr
-                    ? 'bg-white text-slate-900 shadow-xs'
+                className={`px-2 py-1 rounded-md text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                  selectedDate === d.val
+                    ? 'bg-white text-slate-900 shadow-2xs'
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                Hoy
+                {d.label}
               </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setSelectedDate(tomorrowStr);
-                  setHourListFilter('todos');
-                  setBakerHourFilter('todos');
-                }}
-                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
-                  selectedDate === tomorrowStr
-                    ? 'bg-white text-slate-900 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                Mañana
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setSelectedDate(dayAfterStr);
-                  setHourListFilter('todos');
-                  setBakerHourFilter('todos');
-                }}
-                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
-                  selectedDate === dayAfterStr
-                    ? 'bg-white text-slate-900 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                Pasado
-              </button>
-            </div>
-
-            <div className="flex items-center bg-white border border-slate-200 rounded-xl overflow-hidden">
-              <button
-                type="button"
-                onClick={() => changeDateByDays(-1)}
-                className="p-2 text-slate-600 hover:bg-slate-50 hover:text-slate-900 cursor-pointer"
-                title="Día anterior"
-                aria-label="Día anterior"
-              >
-                <ChevronLeft className="w-4 h-4" />
-              </button>
-              <label className="flex items-center gap-1.5 px-2 py-1 text-xs font-semibold text-slate-800">
-                <Calendar className="w-3.5 h-3.5 text-[#D95D39]" />
-                <input
-                  id="baguettes-date-picker"
-                  type="date"
-                  value={selectedDate}
-                  onChange={e => {
-                    if (e.target.value) {
-                      setSelectedDate(e.target.value);
-                      setHourListFilter('todos');
-                      setBakerHourFilter('todos');
-                    }
-                  }}
-                  className="bg-transparent outline-none font-mono text-xs font-semibold text-slate-900 cursor-pointer"
-                />
-              </label>
-              <button
-                type="button"
-                onClick={() => changeDateByDays(1)}
-                className="p-2 text-slate-600 hover:bg-slate-50 hover:text-slate-900 cursor-pointer"
-                title="Día siguiente"
-                aria-label="Día siguiente"
-              >
-                <ChevronRight className="w-4 h-4" />
-              </button>
-            </div>
+            ))}
           </div>
 
-          {/* Fechas próximas que ya tienen pedidos programados */}
-          {scheduledDatesSummary.length > 0 && (
-            <div className="flex flex-wrap items-center gap-1.5 text-xs">
-              <span className="text-slate-500 font-medium">Fechas con pedidos:</span>
-              {scheduledDatesSummary.map(item => (
-                <button
-                  key={item.date}
-                  type="button"
-                  onClick={() => {
-                    setSelectedDate(item.date);
+          <div className="flex items-center bg-white border border-slate-200 rounded-lg overflow-hidden">
+            <button
+              type="button"
+              onClick={() => changeDateByDays(-1)}
+              className="p-1.5 text-slate-600 hover:bg-slate-50 cursor-pointer"
+              title="Día anterior"
+              aria-label="Día anterior"
+            >
+              <ChevronLeft className="w-3.5 h-3.5" />
+            </button>
+            <label className="flex items-center gap-1 px-1.5 text-xs font-semibold text-slate-800">
+              <Calendar className="w-3.5 h-3.5 text-[#D95D39]" />
+              <input
+                id="baguettes-date-picker"
+                type="date"
+                value={selectedDate}
+                onChange={e => {
+                  if (e.target.value) {
+                    setSelectedDate(e.target.value);
                     setHourListFilter('todos');
                     setBakerHourFilter('todos');
-                  }}
-                  className={`px-2.5 py-1 rounded-lg border text-xs font-semibold tabular-nums transition-colors cursor-pointer whitespace-nowrap ${
-                    selectedDate === item.date
-                      ? 'bg-slate-900 text-white border-slate-900'
-                      : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
-                  }`}
-                >
-                  {formatShortDateEs(item.date)} · {item.pieces} pzs
-                </button>
-              ))}
-            </div>
-          )}
+                    setCapNotice('');
+                  }
+                }}
+                className="bg-transparent outline-none font-mono text-xs font-bold text-slate-900 cursor-pointer"
+              />
+            </label>
+            <button
+              type="button"
+              onClick={() => changeDateByDays(1)}
+              className="p-1.5 text-slate-600 hover:bg-slate-50 cursor-pointer"
+              title="Día siguiente"
+              aria-label="Día siguiente"
+            >
+              <ChevronRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          <div className="hidden xl:flex items-center gap-2 pl-2 border-l border-slate-200 text-xs tabular-nums">
+            <span className="text-slate-500">
+              Día: <strong className="text-slate-900">{daySummary.totalPieces} pzs</strong> ({daySummary.totalOrders})
+            </span>
+            <span className="text-emerald-700 font-bold">
+              Cobrado: ${daySummary.paidAmount.toFixed(0)}
+            </span>
+          </div>
         </div>
+
+        {/* Acceso rápido a otras fechas con pedidos */}
+        {scheduledDatesSummary.length > 0 && (
+          <div className="w-full pt-1.5 border-t border-slate-100 flex flex-wrap items-center gap-1 text-[11px]">
+            <span className="text-slate-500 font-semibold mr-0.5">Fechas con pedidos:</span>
+            {scheduledDatesSummary.map(item => (
+              <button
+                key={item.date}
+                type="button"
+                onClick={() => {
+                  setSelectedDate(item.date);
+                  setHourListFilter('todos');
+                  setBakerHourFilter('todos');
+                }}
+                className={`px-2 py-0.5 rounded-md border font-semibold tabular-nums transition-colors cursor-pointer whitespace-nowrap ${
+                  selectedDate === item.date
+                    ? 'bg-slate-900 text-white border-slate-900'
+                    : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                }`}
+              >
+                {formatShortDateEs(item.date)} · {item.pieces} pzs
+              </button>
+            ))}
+          </div>
+        )}
       </section>
 
       {/* ===================================================================== */}
-      {/* 2. PRIMERO: CAPTURA CLARA DE PEDIDO (CLIENTE, TELÉFONO, HORA, SABORES) */}
+      {/* 2. VISTA TIPO MOSTRADOR (UNA SOLA PANTALLA: IZQ CAPTURA / DER COBRO)  */}
       {/* ===================================================================== */}
-      <section className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-6">
-        <form onSubmit={handleSubmitOrder} className="space-y-6">
-          {/* Título claro del pedido activo */}
-          <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-slate-100">
-            <div>
-              <h2 className="text-lg sm:text-xl font-bold text-slate-900 tracking-tight font-mono">
-                {editingOrderId
-                  ? `Editando Pedido #${formatBaguetteOrderNumber(extractOrderNumber(allBaguetteOrders.find(o => o.id === editingOrderId) || ({} as BakeryOrder)))}`
-                  : `Nuevo Pedido #${formatBaguetteOrderNumber(nextOrderNumber)}`}
-              </h2>
-              <p className="text-xs sm:text-sm text-slate-500 mt-0.5 tabular-nums">
-                Centro: <strong className="text-slate-800">{getBranchDisplayName(selectedBranch)}</strong>
-                <span className="mx-1.5" aria-hidden="true">·</span>
-                Fecha: <strong className="text-slate-800">{formatFriendlyDateEs(selectedDate)}</strong>
-              </p>
+      <form onSubmit={handleSubmitOrder} className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-start">
+        {/* COLUMNA IZQUIERDA (7 cols): DATOS CLIENTE + HORA CON DESCUENTO EN VIVO + FILAS DELGADAS DE SABORES */}
+        <section className="lg:col-span-7 bg-white rounded-2xl border border-slate-200 p-3 space-y-2.5">
+          {/* A) Fila compacta de Cliente, Teléfono y Nota */}
+          <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+            <div className="sm:col-span-5 relative">
+              <User className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+              <input
+                id="bag-customer-name"
+                type="text"
+                value={customerName}
+                onChange={e => {
+                  setCustomerName(e.target.value);
+                  setFormError('');
+                }}
+                placeholder="Nombre del cliente *"
+                className="w-full h-9 pl-8 pr-2.5 rounded-lg border border-slate-300 text-sm font-semibold text-slate-900 placeholder:text-slate-400 focus:border-[#D95D39] focus:ring-2 focus:ring-[#D95D39]/15 outline-none"
+              />
             </div>
-
-            {editingOrderId && (
-              <button
-                type="button"
-                onClick={() => resetForm()}
-                className="px-3.5 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-50 cursor-pointer"
-              >
-                Cancelar edición
-              </button>
-            )}
-          </div>
-
-          {/* PASO 1: NOMBRE DEL CLIENTE Y TELÉFONO */}
-          <div className="grid grid-cols-1 md:grid-cols-12 gap-4">
-            <div className="md:col-span-6">
-              <label htmlFor="bag-customer-name" className="block text-sm font-bold text-slate-800 mb-1.5">
-                1. Nombre del cliente
-              </label>
-              <div className="relative">
-                <User className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-                <input
-                  id="bag-customer-name"
-                  type="text"
-                  value={customerName}
-                  onChange={e => {
-                    setCustomerName(e.target.value);
-                    setFormError('');
-                  }}
-                  placeholder="Ej. María López"
-                  className="w-full min-h-[48px] pl-10 pr-4 rounded-xl border border-slate-300 text-base font-medium text-slate-900 placeholder:text-slate-400 focus:border-[#D95D39] focus:ring-2 focus:ring-[#D95D39]/15 outline-none"
-                />
-              </div>
+            <div className="sm:col-span-3 relative">
+              <Phone className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+              <input
+                id="bag-customer-phone"
+                type="tel"
+                value={customerPhone}
+                onChange={e => setCustomerPhone(e.target.value)}
+                placeholder="Teléfono"
+                className="w-full h-9 pl-8 pr-2 rounded-lg border border-slate-300 text-xs font-mono text-slate-900 placeholder:text-slate-400 focus:border-[#D95D39] outline-none"
+              />
             </div>
-
-            <div className="md:col-span-6">
-              <label htmlFor="bag-customer-phone" className="block text-sm font-bold text-slate-800 mb-1.5">
-                2. Teléfono / WhatsApp
-              </label>
-              <div className="relative">
-                <Phone className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-                <input
-                  id="bag-customer-phone"
-                  type="tel"
-                  value={customerPhone}
-                  onChange={e => setCustomerPhone(e.target.value)}
-                  placeholder="Ej. 442 123 4567"
-                  className="w-full min-h-[48px] pl-10 pr-4 rounded-xl border border-slate-300 text-base font-mono text-slate-900 placeholder:text-slate-400 focus:border-[#D95D39] focus:ring-2 focus:ring-[#D95D39]/15 outline-none"
-                />
-              </div>
+            <div className="sm:col-span-4">
+              <input
+                type="text"
+                value={notes}
+                onChange={e => setNotes(e.target.value)}
+                placeholder="Nota (ej. doraditas, partidas...)"
+                className="w-full h-9 px-2.5 rounded-lg border border-slate-200 text-xs text-slate-800 placeholder:text-slate-400 focus:border-[#D95D39] outline-none"
+              />
             </div>
           </div>
 
-          {/* PASO 2: HORA DE RECOLECCIÓN (HORNO INDEPENDIENTE POR SUCURSAL) */}
-          <div className="space-y-2.5">
+          {/* B) Hora de recolección CON DESCUENTO EN TIEMPO REAL DEL CUPO DISPONIBLE */}
+          <div className="space-y-1.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <Clock className="w-4 h-4 text-[#D95D39]" />
-                <span className="text-sm font-bold text-slate-800">
-                  3. Hora de recolección
+              <div className="flex items-center gap-1.5">
+                <Clock className="w-3.5 h-3.5 text-[#D95D39]" />
+                <span className="text-xs font-black uppercase tracking-wide text-slate-700">
+                  Hora de recolección
                 </span>
-                <span className="text-xs text-slate-500 tabular-nums">
-                  · Seleccionada: <strong className="text-slate-900">{formatHourLabel12(selectedHour)}</strong> ({currentSlotInfo.remaining} libres de {branchMaxPerHour})
+                <span className="text-[11px] text-slate-500">
+                  ({getBranchDisplayName(selectedBranch)} · máx {branchMaxPerHour}/hr)
                 </span>
               </div>
 
-              <span className="px-2.5 py-1 rounded-lg bg-slate-100 border border-slate-200 text-xs font-semibold text-slate-700 tabular-nums whitespace-nowrap">
-                Horno {getBranchDisplayName(selectedBranch)} · máx. {branchMaxPerHour}/hr
-              </span>
+              {/* Medidor EN VIVO del horario seleccionado */}
+              <div className="flex items-center gap-2">
+                <span
+                  className={`px-2.5 py-0.5 rounded-md font-mono text-xs font-black tabular-nums border ${
+                    liveSlotRemaining === 0
+                      ? 'bg-rose-50 text-rose-700 border-rose-300'
+                      : liveSlotRemaining <= 25
+                        ? 'bg-amber-50 text-amber-800 border-amber-300'
+                        : 'bg-emerald-50 text-emerald-800 border-emerald-300'
+                  }`}
+                >
+                  {formatHourLabel12(selectedHour)}: {liveSlotRemaining} disponibles
+                  {formTotalPieces > 0 && (
+                    <span className="ml-1 opacity-75">(-{formTotalPieces})</span>
+                  )}
+                </span>
+              </div>
             </div>
 
-            <div className="grid grid-cols-3 sm:grid-cols-5 lg:grid-cols-7 gap-2">
+            {/* Barra de progreso en vivo del horno para la hora elegida */}
+            <div className="h-1.5 w-full bg-slate-100 rounded-full overflow-hidden">
+              <div
+                className={`h-full transition-all duration-150 ${
+                  liveSlotRemaining === 0
+                    ? 'bg-rose-500'
+                    : liveSlotRemaining <= 25
+                      ? 'bg-amber-500'
+                      : 'bg-emerald-500'
+                }`}
+                style={{ width: `${liveUsedPct}%` }}
+              />
+            </div>
+
+            {/* Grid compacto de horarios (8 AM - 6 PM) */}
+            <div className="grid grid-cols-4 sm:grid-cols-6 gap-1.5">
               {HOURLY_SLOTS.map(hour => {
                 const slot = hourlyCapacityMap[hour];
                 const isSelected = selectedHour === hour;
-                const isLow = !slot.isFull && slot.remaining <= 30;
+                // En la hora seleccionada, descontamos en tiempo real las piezas cargadas en el formulario
+                const shownRemaining = isSelected ? liveSlotRemaining : slot.remaining;
+                const isLow = shownRemaining > 0 && shownRemaining <= 25;
 
                 return (
                   <button
@@ -1190,30 +1420,33 @@ export const BaguetteOrdersManager: React.FC<BaguetteOrdersManagerProps> = ({
                       playBeep(660, 'sine', 0.03);
                       setSelectedHour(hour);
                       setFormError('');
+                      setCapNotice('');
                     }}
-                    className={`min-h-[54px] px-2.5 py-2 rounded-xl border text-left transition-all flex flex-col justify-between ${
+                    className={`px-2 py-1.5 rounded-lg border text-left transition-all flex flex-col justify-between ${
                       slot.isFull && !isSelected
-                        ? 'bg-slate-100 border-slate-200 text-slate-400 cursor-not-allowed opacity-70'
+                        ? 'bg-slate-100 border-slate-200 text-slate-400 cursor-not-allowed opacity-65'
                         : isSelected
-                          ? 'bg-slate-900 text-white border-slate-900 shadow-xs cursor-pointer'
+                          ? 'bg-slate-900 text-white border-slate-900 shadow-xs cursor-pointer ring-2 ring-[#D95D39]/40'
                           : 'bg-white hover:bg-slate-50 border-slate-200 text-slate-800 cursor-pointer'
                     }`}
                   >
-                    <span className="text-xs sm:text-sm font-bold tabular-nums leading-tight">
+                    <span className="text-xs font-extrabold tabular-nums leading-tight">
                       {slot.hourLabel}
                     </span>
                     <span
-                      className={`text-[11px] font-semibold font-mono tabular-nums ${
-                        slot.isFull
-                          ? 'text-rose-600'
+                      className={`text-[10.5px] font-bold font-mono tabular-nums leading-tight ${
+                        shownRemaining === 0
+                          ? isSelected
+                            ? 'text-rose-300'
+                            : 'text-rose-600'
                           : isSelected
-                            ? 'text-amber-300'
+                            ? 'text-emerald-300'
                             : isLow
                               ? 'text-amber-700'
                               : 'text-emerald-700'
                       }`}
                     >
-                      {slot.isFull ? 'Lleno' : `${slot.remaining} libres`}
+                      {shownRemaining === 0 ? '0 disp.' : `${shownRemaining} disp.`}
                     </span>
                   </button>
                 );
@@ -1221,15 +1454,15 @@ export const BaguetteOrdersManager: React.FC<BaguetteOrdersManagerProps> = ({
             </div>
           </div>
 
-          {/* Alerta si la cantidad excede el cupo restante del horario elegido */}
-          {exceedsSelectedSlot && (
-            <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-300 flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm text-amber-950">
-              <div className="flex items-center gap-2">
-                <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0" />
+          {/* Alerta de tope o exceso al cambiar de hora */}
+          {(capNotice || exceedsSelectedSlot) && (
+            <div className="px-3 py-2 rounded-lg bg-amber-50 border border-amber-300 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-950">
+              <div className="flex items-center gap-1.5 font-semibold">
+                <AlertTriangle className="w-3.5 h-3.5 text-amber-700 shrink-0" />
                 <span>
-                  En <strong>{currentSlotInfo.hourLabel}</strong> solo quedan{' '}
-                  <strong className="font-mono">{currentSlotInfo.remaining}</strong> baguettes disponibles (estás pidiendo{' '}
-                  <strong className="font-mono">{formTotalPieces}</strong>).
+                  {exceedsSelectedSlot
+                    ? `En ${currentSlotInfo.hourLabel} solo caben ${currentSlotInfo.remaining} baguettes y tienes ${formTotalPieces} cargadas.`
+                    : capNotice}
                 </span>
               </div>
               {nextFittingSlot && (
@@ -1238,94 +1471,109 @@ export const BaguetteOrdersManager: React.FC<BaguetteOrdersManagerProps> = ({
                   onClick={() => {
                     setSelectedHour(nextFittingSlot);
                     setFormError('');
+                    setCapNotice('');
                   }}
-                  className="px-3.5 py-2 rounded-lg bg-amber-700 hover:bg-amber-800 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
+                  className="px-2.5 py-1 rounded-md bg-amber-700 hover:bg-amber-800 text-white text-[11px] font-bold cursor-pointer whitespace-nowrap"
                 >
-                  Cambiar a {formatHourLabel12(nextFittingSlot)}
+                  Cambiar a {formatHourLabel12(nextFittingSlot)} ({hourlyCapacityMap[nextFittingSlot].remaining} disp.)
                 </button>
               )}
             </div>
           )}
 
-          {/* PASO 3: CANTIDADES Y TIPOS DE SABORES (GRANDE Y CLARO PARA CLIENTE Y MOSTRADOR) */}
-          <div className="space-y-3">
-            <div className="flex flex-wrap items-baseline justify-between gap-2">
-              <span className="text-sm font-bold text-slate-800">
-                4. Cantidades y tipos de sabores
+          {/* C) FILAS DELGADAS DE SABORES DE BAGUETTE (ESTILO MOSTRADOR) */}
+          <div className="space-y-1">
+            <div className="flex items-center justify-between px-1">
+              <span className="text-xs font-black uppercase tracking-wide text-slate-700">
+                Sabores de Baguette (${BAGUETTE_UNIT_PRICE}.00 c/u)
               </span>
-              <span className="text-sm font-mono tabular-nums text-slate-600">
-                Total de este pedido:{' '}
-                <strong className="text-lg text-[#D95D39]">{formTotalPieces}</strong>{' '}
-                {formTotalPieces === 1 ? 'baguette' : 'baguettes'}
-                {' · '}
-                <strong className="text-lg text-slate-950">
-                  ${(formTotalPieces * BAGUETTE_UNIT_PRICE).toFixed(2)}
-                </strong>{' '}
-                <span className="text-xs text-slate-500">(${BAGUETTE_UNIT_PRICE} c/u)</span>
+              <span className="text-[11px] font-mono font-bold text-slate-500 tabular-nums">
+                Cupo libre en {formatHourLabel12(selectedHour)}:{' '}
+                <strong className={liveSlotRemaining === 0 ? 'text-rose-600' : 'text-emerald-700'}>
+                  {liveSlotRemaining} pzs
+                </strong>
               </span>
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
+            <div className="divide-y divide-slate-100 rounded-xl border border-slate-200 overflow-hidden">
               {availableFlavors.map(flavor => {
                 const qty = flavorQuantities[flavor] || 0;
                 const active = qty > 0;
+                const style = getFlavorStyle(flavor);
+                const otherTotal = Math.max(0, formTotalPieces - qty);
+                const maxThisFlavor = Math.max(0, currentSlotInfo.remaining - otherTotal);
+
                 return (
                   <div
                     key={flavor}
-                    className={`flex items-center justify-between gap-2 px-3.5 py-3 rounded-xl border transition-colors ${
-                      active
-                        ? 'bg-amber-50/80 border-amber-400'
-                        : 'bg-slate-50/70 border-slate-200'
+                    className={`flex items-center justify-between gap-2 px-2.5 py-1.5 transition-colors ${
+                      active ? style.activeBg : 'bg-white hover:bg-slate-50/80'
                     }`}
                   >
-                    <span className={`text-sm sm:text-base font-bold truncate ${active ? 'text-slate-950' : 'text-slate-700'}`}>
-                      {flavor}
-                    </span>
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className={`w-2.5 h-2.5 rounded-full shrink-0 ${style.dot}`} />
+                      <span
+                        className={`text-sm font-bold truncate ${
+                          active ? 'text-slate-950' : 'text-slate-800'
+                        }`}
+                      >
+                        {flavor}
+                      </span>
+                      {active && (
+                        <span className="hidden sm:inline-block text-xs font-mono font-extrabold text-emerald-700 tabular-nums">
+                          ${(qty * BAGUETTE_UNIT_PRICE).toFixed(0)}
+                        </span>
+                      )}
+                    </div>
 
                     <div className="flex items-center gap-1 shrink-0">
                       <button
                         type="button"
                         onClick={() => adjustFlavorQty(flavor, -1)}
                         disabled={qty === 0}
-                        className="w-9 h-9 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 disabled:opacity-35 flex items-center justify-center text-slate-800 cursor-pointer"
+                        className="w-7 h-7 rounded-md border border-slate-300 bg-white hover:bg-slate-100 disabled:opacity-30 flex items-center justify-center text-slate-800 cursor-pointer"
                         aria-label={`Restar ${flavor}`}
                       >
-                        <Minus className="w-4 h-4" />
+                        <Minus className="w-3.5 h-3.5" />
                       </button>
 
                       <input
                         type="number"
                         min={0}
-                        max={branchMaxPerHour}
+                        max={maxThisFlavor}
                         value={qty === 0 ? '' : qty}
                         placeholder="0"
                         onChange={e => setFlavorQty(flavor, parseInt(e.target.value || '0', 10))}
-                        className="w-12 h-9 text-center font-mono tabular-nums font-bold text-base rounded-lg border border-slate-300 bg-white text-slate-950 outline-none focus:border-[#D95D39]"
+                        className="w-11 h-7 text-center font-mono tabular-nums font-black text-sm rounded-md border border-slate-300 bg-white text-slate-950 outline-none focus:border-[#D95D39]"
                         aria-label={`Cantidad de ${flavor}`}
                       />
 
                       <button
                         type="button"
                         onClick={() => adjustFlavorQty(flavor, 1)}
-                        className="w-9 h-9 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 flex items-center justify-center text-slate-900 cursor-pointer"
+                        disabled={liveSlotRemaining <= 0}
+                        className="w-7 h-7 rounded-md border border-slate-300 bg-white hover:bg-emerald-50 disabled:opacity-35 disabled:cursor-not-allowed flex items-center justify-center text-slate-900 cursor-pointer"
                         aria-label={`Sumar 1 ${flavor}`}
                       >
-                        <Plus className="w-4 h-4" />
+                        <Plus className="w-3.5 h-3.5" />
                       </button>
 
                       <button
                         type="button"
                         onClick={() => adjustFlavorQty(flavor, 5)}
-                        className="h-9 px-2 rounded-lg border border-slate-200 bg-white hover:bg-amber-100 text-xs font-mono font-bold text-slate-700 cursor-pointer"
-                        title={`Sumar 5 de ${flavor}`}
+                        disabled={liveSlotRemaining <= 0}
+                        className="h-7 px-1.5 rounded-md border border-slate-200 bg-white hover:bg-amber-100 disabled:opacity-35 disabled:cursor-not-allowed text-[11px] font-mono font-bold text-slate-700 cursor-pointer"
+                        title={`Sumar hasta 5 de ${flavor}`}
                       >
                         +5
                       </button>
+
                       <button
                         type="button"
                         onClick={() => adjustFlavorQty(flavor, 10)}
-                        className="h-9 px-2 rounded-lg border border-slate-200 bg-white hover:bg-amber-100 text-xs font-mono font-bold text-slate-700 cursor-pointer"
-                        title={`Sumar 10 de ${flavor}`}
+                        disabled={liveSlotRemaining <= 0}
+                        className="h-7 px-1.5 rounded-md border border-slate-200 bg-white hover:bg-amber-100 disabled:opacity-35 disabled:cursor-not-allowed text-[11px] font-mono font-bold text-slate-700 cursor-pointer"
+                        title={`Sumar hasta 10 de ${flavor}`}
                       >
                         +10
                       </button>
@@ -1335,8 +1583,8 @@ export const BaguetteOrdersManager: React.FC<BaguetteOrdersManagerProps> = ({
               })}
             </div>
 
-            {/* Agregar otro sabor especial al vuelo */}
-            <div className="flex items-center gap-2 pt-1 max-w-xl">
+            {/* Agregar sabor especial en 1 fila delgada */}
+            <div className="flex items-center gap-1.5 pt-1">
               <input
                 type="text"
                 value={newFlavorInput}
@@ -1347,162 +1595,272 @@ export const BaguetteOrdersManager: React.FC<BaguetteOrdersManagerProps> = ({
                     handleAddCustomFlavor();
                   }
                 }}
-                placeholder="¿Otro sabor? Ej. Tres Quesos, Aceituna, Cebolla..."
-                className="flex-1 min-h-[42px] px-3.5 rounded-xl border border-slate-200 text-sm text-slate-800 focus:border-[#D95D39] outline-none"
+                placeholder="+ Otro sabor especial (Ej. Tres Quesos, Aceituna...)"
+                className="flex-1 h-8 px-2.5 rounded-lg border border-slate-200 text-xs text-slate-800 focus:border-[#D95D39] outline-none"
               />
               <button
                 type="button"
                 onClick={handleAddCustomFlavor}
                 disabled={!newFlavorInput.trim()}
-                className="min-h-[42px] px-4 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 disabled:opacity-40 text-xs sm:text-sm font-semibold text-slate-800 cursor-pointer whitespace-nowrap"
+                className="h-8 px-3 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 disabled:opacity-40 text-xs font-bold text-slate-800 cursor-pointer whitespace-nowrap"
               >
-                + Agregar sabor
+                Agregar
               </button>
             </div>
           </div>
+        </section>
 
-          {/* Resumen rápido visible para confirmar con el cliente antes de guardar */}
-          {formTotalPieces > 0 && (
-            <div className="px-4 py-3 rounded-xl bg-[#FAF8F6] border border-slate-200 flex flex-wrap items-center justify-between gap-2 text-sm">
-              <div className="text-slate-700">
-                <strong className="text-slate-950">
-                  {customerName.trim() || `Pedido #${formatBaguetteOrderNumber(nextOrderNumber)}`}
-                </strong>
-                <span className="mx-1.5 text-slate-400">·</span>
-                <strong className="font-mono text-slate-900">{formatHourLabel12(selectedHour)}</strong>
-                <span className="mx-1.5 text-slate-400">·</span>
-                <span>
-                  {(Object.entries(flavorQuantities) as Array<[string, number]>)
-                    .filter(([, q]) => q > 0)
-                    .map(([f, q]) => `${q} ${f}`)
-                    .join(', ')}
+        {/* ===================================================================== */}
+        {/* COLUMNA DERECHA (5 cols): VISTA CLIENTE / CAJA ESTILO MOSTRADOR       */}
+        {/* ===================================================================== */}
+        <aside className="lg:col-span-5 bg-white rounded-2xl border-2 border-slate-900/10 shadow-sm overflow-hidden lg:sticky lg:top-16">
+          {/* Cabecera estilo Mostrador */}
+          <div className="bg-slate-900 text-white px-4 py-2.5 flex items-center justify-between gap-2">
+            <div>
+              <div className="flex items-center gap-2">
+                <ShoppingBag className="w-4 h-4 text-amber-400" />
+                <span className="font-mono font-black text-base tracking-wide">
+                  {editingOrderId ? `EDITANDO #${activeOrderNumDisplay}` : `PEDIDO #${activeOrderNumDisplay}`}
                 </span>
               </div>
-              <span className="font-mono font-bold text-slate-950 tabular-nums whitespace-nowrap">
-                {formTotalPieces} pzs · Total: ${(formTotalPieces * BAGUETTE_UNIT_PRICE).toFixed(2)}
-              </span>
+              <div className="text-[11px] text-slate-300 tabular-nums">
+                {getBranchDisplayName(selectedBranch)} · {formatShortDateEs(selectedDate)} ·{' '}
+                <strong className="text-amber-300 font-mono">{formatHourLabel12(selectedHour)}</strong>
+              </div>
             </div>
-          )}
 
-          {/* Nota opcional + Botones guardar e imprimir ticket del cliente */}
-          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 pt-1">
-            <input
-              type="text"
-              value={notes}
-              onChange={e => setNotes(e.target.value)}
-              placeholder="Nota opcional (ej. bien doraditas, partidas a la mitad...)"
-              className="flex-1 min-h-[48px] px-4 rounded-xl border border-slate-200 text-sm text-slate-800 focus:border-[#D95D39] outline-none"
-            />
-
-            <button
-              id="bag-save-and-print-btn"
-              type="button"
-              disabled={exceedsSelectedSlot || formTotalPieces === 0}
-              onClick={() => saveCurrentOrder(true)}
-              className="min-h-[48px] px-5 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:bg-slate-300 disabled:cursor-not-allowed text-white text-sm sm:text-base font-bold transition-colors cursor-pointer whitespace-nowrap inline-flex items-center justify-center gap-2"
-            >
-              <Printer className="w-4 h-4" />
-              <span>
-                {editingOrderId
-                  ? 'Guardar e Imprimir Ticket'
-                  : `Guardar e Imprimir #${formatBaguetteOrderNumber(nextOrderNumber)}`}
-              </span>
-            </button>
-
-            <button
-              id="bag-save-order-btn"
-              type="submit"
-              disabled={exceedsSelectedSlot || formTotalPieces === 0}
-              className="min-h-[48px] px-5 rounded-xl bg-[#D95D39] hover:bg-[#c44e2c] disabled:bg-slate-300 disabled:cursor-not-allowed text-white text-sm sm:text-base font-bold transition-colors cursor-pointer whitespace-nowrap"
-            >
-              {editingOrderId
-                ? `Solo guardar (${formTotalPieces} pzs)`
-                : `Solo guardar #${formatBaguetteOrderNumber(nextOrderNumber)}`}
-            </button>
+            <div className="text-right">
+              <div
+                className={`px-2 py-0.5 rounded-md text-[11px] font-mono font-black tabular-nums ${
+                  liveSlotRemaining === 0
+                    ? 'bg-rose-600 text-white'
+                    : liveSlotRemaining <= 25
+                      ? 'bg-amber-500 text-slate-950'
+                      : 'bg-emerald-500 text-slate-950'
+                }`}
+              >
+                {liveSlotRemaining} disp.
+              </div>
+              {editingOrderId && (
+                <button
+                  type="button"
+                  onClick={() => resetForm()}
+                  className="text-[10px] text-slate-300 hover:text-white underline mt-0.5 cursor-pointer"
+                >
+                  Cancelar edición
+                </button>
+              )}
+            </div>
           </div>
 
-          {lastSavedOrder && (
-            <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 flex flex-wrap items-center justify-between gap-2.5">
-              <div className="text-xs sm:text-sm text-emerald-950">
-                <span className="font-mono font-black">
-                  Pedido #{formatBaguetteOrderNumber(extractOrderNumber(lastSavedOrder))}
-                </span>{' '}
-                · <strong>{lastSavedOrder.customerName}</strong> ·{' '}
-                <strong className="font-mono">{formatHourLabel12(lastSavedOrder.deliveryTime)}</strong>{' '}
-                ({getOrderTotalPieces(lastSavedOrder)} baguettes ·{' '}
-                <strong className="font-mono">${getOrderTotalAmount(lastSavedOrder).toFixed(2)}</strong>)
+          {/* Cuerpo: Resumen claro del pedido para que el cliente lo vea de un vistazo */}
+          <div className="p-3.5 space-y-3">
+            {/* Datos cliente visibles */}
+            <div className="flex items-center justify-between text-xs pb-2 border-b border-dashed border-slate-200">
+              <div className="truncate">
+                <span className="text-slate-500">Cliente: </span>
+                <strong className="text-slate-900 text-sm">
+                  {customerName.trim() || 'Escribe el nombre del cliente'}
+                </strong>
               </div>
-              <div className="flex items-center gap-2">
+              {customerPhone.trim() && (
+                <span className="font-mono text-slate-500 shrink-0 ml-2">{customerPhone.trim()}</span>
+              )}
+            </div>
+
+            {/* Lista delgada de baguettes seleccionadas */}
+            {selectedFlavorEntries.length === 0 ? (
+              <div className="py-5 text-center rounded-xl bg-[#FAF8F6] border border-dashed border-slate-200">
+                <p className="text-xs font-bold text-slate-600">
+                  Elige los sabores a la izquierda
+                </p>
+                <p className="text-[11px] text-slate-400 mt-0.5">
+                  Las cantidades se descuentan en vivo del cupo de {formatHourLabel12(selectedHour)}
+                </p>
+              </div>
+            ) : (
+              <div className="divide-y divide-slate-100 max-h-[210px] overflow-y-auto pr-0.5">
+                {selectedFlavorEntries.map(([flavor, qty]) => (
+                  <div
+                    key={flavor}
+                    className="py-1.5 flex items-center justify-between gap-2 text-sm"
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="inline-flex items-center justify-center min-w-[26px] h-6 px-1.5 rounded-md bg-slate-900 text-white font-mono text-xs font-black tabular-nums">
+                        {qty}
+                      </span>
+                      <span className="font-bold text-slate-900 truncate">{flavor}</span>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <span className="font-mono font-bold text-slate-900 tabular-nums">
+                        ${(qty * BAGUETTE_UNIT_PRICE).toFixed(2)}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setFlavorQty(flavor, 0)}
+                        className="p-0.5 rounded text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
+                        title={`Quitar ${flavor}`}
+                        aria-label={`Quitar ${flavor}`}
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {/* Total grande estilo Mostrador */}
+            <div className="rounded-xl bg-[#FAF8F6] border border-slate-200 px-3.5 py-2.5 flex items-center justify-between">
+              <div>
+                <div className="text-[11px] font-bold uppercase tracking-wide text-slate-500">
+                  Total Pedido
+                </div>
+                <div className="text-xs font-mono font-bold text-slate-700 tabular-nums">
+                  {formTotalPieces} {formTotalPieces === 1 ? 'baguette' : 'baguettes'} × ${BAGUETTE_UNIT_PRICE}
+                </div>
+              </div>
+              <div className="font-mono font-black text-3xl text-slate-950 tabular-nums tracking-tight">
+                ${formTotalAmount.toFixed(2)}
+              </div>
+            </div>
+
+            {formError && (
+              <p className="text-xs font-bold text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-3 py-2">
+                {formError}
+              </p>
+            )}
+
+            {/* Botones principales de acción: COBRAR AQUÍ MISMO + GUARDAR E IMPRIMIR + SOLO GUARDAR */}
+            <div className="space-y-2">
+              <button
+                id="bag-charge-now-btn"
+                type="button"
+                disabled={exceedsSelectedSlot || formTotalPieces === 0}
+                onClick={handleStartCheckoutFromForm}
+                className="w-full h-12 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-300 disabled:cursor-not-allowed text-white text-base font-black shadow-sm transition-colors cursor-pointer flex items-center justify-center gap-2"
+              >
+                <Banknote className="w-5 h-5" />
+                <span>
+                  {editingOrderId
+                    ? `Cobrar Pedido #${activeOrderNumDisplay} · $${formTotalAmount.toFixed(2)}`
+                    : `Cobrar Ahora · $${formTotalAmount.toFixed(2)}`}
+                </span>
+              </button>
+
+              <div className="grid grid-cols-2 gap-2">
                 <button
+                  id="bag-save-and-print-btn"
                   type="button"
-                  onClick={() => printCustomerBaguetteTicket(lastSavedOrder, settings)}
-                  className="px-3.5 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                  disabled={exceedsSelectedSlot || formTotalPieces === 0}
+                  onClick={() => saveCurrentOrder(true)}
+                  className="h-10 px-3 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:bg-slate-300 disabled:cursor-not-allowed text-white text-xs font-bold transition-colors cursor-pointer inline-flex items-center justify-center gap-1.5"
                 >
                   <Printer className="w-3.5 h-3.5" />
-                  <span>Imprimir Ticket Cliente</span>
+                  <span>Guardar e Imprimir</span>
                 </button>
+
                 <button
-                  type="button"
-                  onClick={() => handleWhatsAppCustomerTicket(lastSavedOrder)}
-                  className="px-3 py-2 rounded-lg border border-emerald-300 bg-white hover:bg-emerald-100 text-emerald-800 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                  id="bag-save-order-btn"
+                  type="submit"
+                  disabled={exceedsSelectedSlot || formTotalPieces === 0}
+                  className="h-10 px-3 rounded-xl bg-[#D95D39] hover:bg-[#c44e2c] disabled:bg-slate-300 disabled:cursor-not-allowed text-white text-xs font-bold transition-colors cursor-pointer"
                 >
-                  <MessageCircle className="w-3.5 h-3.5" />
-                  <span>WhatsApp</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setLastSavedOrder(null)}
-                  className="p-1.5 rounded-lg text-emerald-700 hover:bg-emerald-100 cursor-pointer"
-                  aria-label="Ocultar aviso"
-                >
-                  <X className="w-4 h-4" />
+                  Solo Guardar (Pendiente)
                 </button>
               </div>
             </div>
-          )}
 
-          {formError && (
-            <p className="text-xs sm:text-sm font-semibold text-rose-700 bg-rose-50 border border-rose-200 rounded-xl px-4 py-2.5">
-              {formError}
-            </p>
-          )}
-        </form>
-      </section>
+            {/* Banner compacto del último pedido guardado/cobrado para reimprimir o mandar WhatsApp */}
+            {lastSavedOrder && (
+              <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 space-y-1.5">
+                <div className="flex items-center justify-between gap-2 text-xs text-emerald-950">
+                  <span className="truncate">
+                    <strong className="font-mono">
+                      #{formatBaguetteOrderNumber(extractOrderNumber(lastSavedOrder))}
+                    </strong>{' '}
+                    · <strong>{lastSavedOrder.customerName}</strong> ·{' '}
+                    {formatHourLabel12(lastSavedOrder.deliveryTime)}
+                    {lastSavedOrder.paymentStatus === 'pagado' && (
+                      <span className="ml-1.5 px-1.5 py-0.5 rounded bg-emerald-600 text-white text-[10px] font-black">
+                        PAGADO
+                      </span>
+                    )}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setLastSavedOrder(null)}
+                    className="text-emerald-700 hover:text-emerald-950 cursor-pointer"
+                    aria-label="Cerrar"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => printCustomerBaguetteTicket(lastSavedOrder, settings)}
+                    className="flex-1 py-1.5 px-2.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-bold inline-flex items-center justify-center gap-1 cursor-pointer"
+                  >
+                    <Printer className="w-3 h-3" />
+                    <span>Reimprimir Ticket</span>
+                  </button>
+                  {lastSavedOrder.paymentStatus !== 'pagado' && (
+                    <button
+                      type="button"
+                      onClick={() => handleStartCheckoutExisting(lastSavedOrder)}
+                      className="py-1.5 px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <Banknote className="w-3 h-3" />
+                      <span>Cobrar</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => handleWhatsAppCustomerTicket(lastSavedOrder)}
+                    className="py-1.5 px-2.5 rounded-lg border border-emerald-300 bg-white hover:bg-emerald-100 text-emerald-800 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <MessageCircle className="w-3 h-3" />
+                    <span>WhatsApp</span>
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        </aside>
+      </form>
 
       {/* ===================================================================== */}
-      {/* 3. ABAJO: ACUMULADO POR HORAS Y ACUMULADO TOTAL DEL DÍA (TIPO Y HORA) */}
+      {/* 3. ACUMULADO POR HORA Y TOTAL DEL DÍA (FILAS DELGADAS + PANADEROS)    */}
       {/* ===================================================================== */}
-      <section className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-6 space-y-5">
-        {/* Encabezado común y filtro de sucursal para acumulados y ticket panaderos */}
-        <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-slate-100">
+      <section className="bg-white rounded-2xl border border-slate-200 p-3.5 sm:p-4 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-slate-100">
           <div>
-            <h2 className="text-lg font-bold text-slate-900 tracking-tight">
+            <h2 className="text-base font-black text-slate-900 tracking-tight">
               Acumulado por Hora y Total del Día
             </h2>
-            <p className="text-xs sm:text-sm text-slate-500 tabular-nums mt-0.5">
-              {formatFriendlyDateEs(selectedDate)}
-              <span className="mx-1.5" aria-hidden="true">·</span>
-              Total acumulado:{' '}
-              <strong className="text-slate-900">{accumulationMatrix.grandTotalPieces} baguettes</strong> ({accumulationMatrix.totalOrders}{' '}
-              {accumulationMatrix.totalOrders === 1 ? 'pedido' : 'pedidos'})
+            <p className="text-xs text-slate-500 tabular-nums">
+              {formatFriendlyDateEs(selectedDate)} · Total:{' '}
+              <strong className="text-slate-900">{accumulationMatrix.grandTotalPieces} baguettes</strong> (
+              {accumulationMatrix.totalOrders} {accumulationMatrix.totalOrders === 1 ? 'pedido' : 'pedidos'})
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <div className="inline-flex items-center p-1 bg-slate-100 rounded-xl border border-slate-200 text-xs">
+            <div className="inline-flex items-center p-0.5 bg-slate-100 rounded-lg border border-slate-200 text-xs">
               <button
                 type="button"
                 onClick={() => {
                   setBakerTicketScope('branch');
                   setBakerHourFilter('todos');
                 }}
-                className={`px-3 py-1.5 rounded-lg font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                className={`px-2.5 py-1 rounded-md font-bold transition-colors cursor-pointer whitespace-nowrap ${
                   bakerTicketScope === 'branch'
                     ? 'bg-slate-900 text-white'
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                Solo {getBranchDisplayName(selectedBranch)} (máx. {branchMaxPerHour}/hr)
+                Solo {getBranchDisplayName(selectedBranch)}
               </button>
               <button
                 type="button"
@@ -1510,176 +1868,151 @@ export const BaguetteOrdersManager: React.FC<BaguetteOrdersManagerProps> = ({
                   setBakerTicketScope('todas');
                   setBakerHourFilter('todos');
                 }}
-                className={`px-3 py-1.5 rounded-lg font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                className={`px-2.5 py-1 rounded-md font-bold transition-colors cursor-pointer whitespace-nowrap ${
                   bakerTicketScope === 'todas'
                     ? 'bg-slate-900 text-white'
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                Ver Ambas (Refugio + Zakia)
+                Ambas Sucursales
               </button>
-            </div>
-          </div>
-        </div>
-
-        {/* A) ACUMULADO POR HORA (MATRIZ HORA × TIPO DE SABOR + TOTAL DEL DÍA) */}
-        <div className="space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h3 className="text-sm sm:text-base font-bold text-slate-900">
-                Acumulado por Hora (desglosado por tipo)
-              </h3>
-              <p className="text-xs text-slate-500">
-                {bakerTicketScope === 'branch'
-                  ? `Cantidad de baguettes por horario y sabor en ${getBranchDisplayName(selectedBranch)} (horno independiente, máx. ${branchMaxPerHour}/hora).`
-                  : `Vista combinada de ambas sucursales con hornos independientes (El Refugio máx. ${BRANCH_MAX_BAGUETTES_PER_HOUR.refugio}/hr · Zakia máx. ${BRANCH_MAX_BAGUETTES_PER_HOUR.zakia}/hr).`}
-              </p>
             </div>
 
             <button
               type="button"
               onClick={() => setShowAllHoursInMatrix(v => !v)}
-              className="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-semibold text-slate-700 cursor-pointer whitespace-nowrap"
+              className="px-2.5 py-1 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-semibold text-slate-700 cursor-pointer whitespace-nowrap"
             >
-              {showAllHoursInMatrix ? 'Mostrar solo horas con pedidos' : 'Ver todas las horas (8 AM - 6 PM)'}
+              {showAllHoursInMatrix ? 'Solo horas con pedidos' : 'Todas las horas (8 AM - 6 PM)'}
             </button>
           </div>
-
-          {accumulationMatrix.grandTotalPieces === 0 && !showAllHoursInMatrix ? (
-            <div className="rounded-xl border border-slate-200 bg-[#FAF8F6] p-6 text-center text-sm text-slate-500">
-              Aún no hay baguettes acumuladas para esta fecha. Al guardar el primer pedido arriba aparecerá el desglose por hora y por sabor aquí.
-            </div>
-          ) : (
-            <div className="overflow-x-auto rounded-xl border border-slate-200">
-              <table className="w-full text-left border-collapse text-xs sm:text-sm">
-                <thead>
-                  <tr className="bg-slate-50 border-b border-slate-200 text-slate-600">
-                    <th className="py-2.5 px-3 font-bold whitespace-nowrap">Hora</th>
-                    {(accumulationMatrix.flavorsSorted.length > 0
-                      ? accumulationMatrix.flavorsSorted.map(f => f.flavor)
-                      : DEFAULT_BAGUETTE_FLAVORS.map(f => f.name)
-                    ).map(flavor => (
-                      <th key={flavor} className="py-2.5 px-3 font-bold text-right whitespace-nowrap">
-                        {flavor}
-                      </th>
-                    ))}
-                    <th className="py-2.5 px-3 font-bold text-right whitespace-nowrap text-slate-900 bg-slate-100/70">
-                      Total Hora
-                    </th>
-                    <th className="py-2.5 px-3 font-bold text-right whitespace-nowrap">
-                      {bakerTicketScope === 'branch' ? `Cupo (/${branchMaxPerHour})` : 'Cupo (Indep.)'}
-                    </th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {(showAllHoursInMatrix ? accumulationMatrix.allRows : accumulationMatrix.activeRows).map(row => {
-                    const flavorsCols =
-                      accumulationMatrix.flavorsSorted.length > 0
-                        ? accumulationMatrix.flavorsSorted.map(f => f.flavor)
-                        : DEFAULT_BAGUETTE_FLAVORS.map(f => f.name);
-                    const isLow =
-                      bakerTicketScope === 'todas'
-                        ? row.refugioRemaining <= 30 || row.zakiaRemaining <= 25
-                        : !row.isFull && row.remaining <= 30;
-                    return (
-                      <tr
-                        key={row.hour}
-                        className={`hover:bg-slate-50/70 transition-colors ${
-                          row.totalPieces === 0 ? 'text-slate-400' : 'text-slate-800'
-                        }`}
-                      >
-                        <td className="py-2.5 px-3 font-mono font-bold whitespace-nowrap text-slate-900">
-                          {row.hourLabel}
-                          {bakerTicketScope === 'todas' && (row.refugioPieces > 0 || row.zakiaPieces > 0) && (
-                            <span className="block font-sans text-[11px] font-normal text-slate-500 tabular-nums">
-                              Ref: {row.refugioPieces} · Zak: {row.zakiaPieces}
-                            </span>
-                          )}
-                        </td>
-                        {flavorsCols.map(flavor => {
-                          const q = row.byFlavor[flavor] || 0;
-                          return (
-                            <td
-                              key={`${row.hour}_${flavor}`}
-                              className={`py-2.5 px-3 text-right font-mono tabular-nums whitespace-nowrap ${
-                                q > 0 ? 'font-bold text-slate-900' : 'text-slate-300'
-                              }`}
-                            >
-                              {q > 0 ? q : '—'}
-                            </td>
-                          );
-                        })}
-                        <td className="py-2.5 px-3 text-right font-mono font-bold tabular-nums whitespace-nowrap text-slate-950 bg-slate-50/80">
-                          {row.totalPieces}
-                        </td>
-                        <td
-                          className={`py-2.5 px-3 text-right font-mono text-xs font-semibold tabular-nums whitespace-nowrap ${
-                            row.isFull
-                              ? 'text-rose-600'
-                              : isLow
-                                ? 'text-amber-700'
-                                : 'text-emerald-700'
-                          }`}
-                        >
-                          {bakerTicketScope === 'todas'
-                            ? `Ref ${row.refugioRemaining}/${BRANCH_MAX_BAGUETTES_PER_HOUR.refugio} · Zak ${row.zakiaRemaining}/${BRANCH_MAX_BAGUETTES_PER_HOUR.zakia}`
-                            : row.isFull
-                              ? 'Lleno'
-                              : `${row.remaining} libres`}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-                {accumulationMatrix.grandTotalPieces > 0 && (
-                  <tfoot>
-                    <tr className="bg-slate-900 text-white border-t-2 border-slate-900">
-                      <td className="py-3 px-3 font-bold whitespace-nowrap">
-                        TOTAL DEL DÍA
-                      </td>
-                      {accumulationMatrix.flavorsSorted.map(f => (
-                        <td
-                          key={`total_${f.flavor}`}
-                          className="py-3 px-3 text-right font-mono font-bold tabular-nums whitespace-nowrap"
-                        >
-                          {f.total}
-                        </td>
-                      ))}
-                      <td className="py-3 px-3 text-right font-mono font-black text-base tabular-nums whitespace-nowrap text-amber-300">
-                        {accumulationMatrix.grandTotalPieces}
-                      </td>
-                      <td className="py-3 px-3 text-right text-xs text-slate-300 whitespace-nowrap tabular-nums">
-                        {accumulationMatrix.totalOrders}{' '}
-                        {accumulationMatrix.totalOrders === 1 ? 'pedido' : 'pedidos'}
-                      </td>
-                    </tr>
-                  </tfoot>
-                )}
-              </table>
-            </div>
-          )}
         </div>
 
-        {/* B) ACUMULADO TOTAL DEL DÍA POR TIPO (CON DESGLOSE POR HORA) + TICKET PARA PANADEROS */}
-        <div className="pt-4 border-t border-slate-100 grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-          {/* Acumulado Total por Día (por tipo y sus horas) */}
-          <div className="lg:col-span-7 space-y-3">
-            <div className="flex flex-wrap items-baseline justify-between gap-2">
-              <div>
-                <h3 className="text-sm sm:text-base font-bold text-slate-900">
-                  Acumulado Total del Día por Tipo
-                </h3>
-                <p className="text-xs text-slate-500">
-                  Total de cada sabor en el día y en qué horarios sale cada tanda.
-                </p>
-              </div>
-              <span className="font-mono font-black text-lg text-[#D95D39] tabular-nums">
+        {/* Tabla compacta Hora × Tipo de Sabor */}
+        {accumulationMatrix.grandTotalPieces === 0 && !showAllHoursInMatrix ? (
+          <div className="rounded-xl border border-slate-200 bg-[#FAF8F6] p-4 text-center text-xs text-slate-500">
+            Aún no hay baguettes guardadas para esta fecha. Al cobrar o guardar un pedido arriba aparecerá al instante en el acumulado por hora y del día.
+          </div>
+        ) : (
+          <div className="overflow-x-auto rounded-xl border border-slate-200">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="bg-slate-50 border-b border-slate-200 text-slate-600">
+                  <th className="py-1.5 px-2.5 font-bold whitespace-nowrap">Hora</th>
+                  {(accumulationMatrix.flavorsSorted.length > 0
+                    ? accumulationMatrix.flavorsSorted.map(f => f.flavor)
+                    : DEFAULT_BAGUETTE_FLAVORS.map(f => f.name)
+                  ).map(flavor => (
+                    <th key={flavor} className="py-1.5 px-2.5 font-bold text-right whitespace-nowrap">
+                      {flavor}
+                    </th>
+                  ))}
+                  <th className="py-1.5 px-2.5 font-bold text-right whitespace-nowrap text-slate-900 bg-slate-100/70">
+                    Total Hora
+                  </th>
+                  <th className="py-1.5 px-2.5 font-bold text-right whitespace-nowrap">
+                    {bakerTicketScope === 'branch' ? `Cupo (/${branchMaxPerHour})` : 'Cupo (Indep.)'}
+                  </th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {(showAllHoursInMatrix ? accumulationMatrix.allRows : accumulationMatrix.activeRows).map(row => {
+                  const flavorsCols =
+                    accumulationMatrix.flavorsSorted.length > 0
+                      ? accumulationMatrix.flavorsSorted.map(f => f.flavor)
+                      : DEFAULT_BAGUETTE_FLAVORS.map(f => f.name);
+                  const isLow =
+                    bakerTicketScope === 'todas'
+                      ? row.refugioRemaining <= 30 || row.zakiaRemaining <= 25
+                      : !row.isFull && row.remaining <= 30;
+                  return (
+                    <tr
+                      key={row.hour}
+                      className={`hover:bg-slate-50/70 transition-colors ${
+                        row.totalPieces === 0 ? 'text-slate-400' : 'text-slate-800'
+                      }`}
+                    >
+                      <td className="py-1.5 px-2.5 font-mono font-bold whitespace-nowrap text-slate-900">
+                        {row.hourLabel}
+                        {bakerTicketScope === 'todas' && (row.refugioPieces > 0 || row.zakiaPieces > 0) && (
+                          <span className="ml-1.5 font-sans text-[10px] font-normal text-slate-500">
+                            (Ref:{row.refugioPieces} · Zak:{row.zakiaPieces})
+                          </span>
+                        )}
+                      </td>
+                      {flavorsCols.map(flavor => {
+                        const q = row.byFlavor[flavor] || 0;
+                        return (
+                          <td
+                            key={`${row.hour}_${flavor}`}
+                            className={`py-1.5 px-2.5 text-right font-mono tabular-nums whitespace-nowrap ${
+                              q > 0 ? 'font-bold text-slate-900' : 'text-slate-300'
+                            }`}
+                          >
+                            {q > 0 ? q : '—'}
+                          </td>
+                        );
+                      })}
+                      <td className="py-1.5 px-2.5 text-right font-mono font-black tabular-nums whitespace-nowrap text-slate-950 bg-slate-50/80">
+                        {row.totalPieces}
+                      </td>
+                      <td
+                        className={`py-1.5 px-2.5 text-right font-mono font-bold tabular-nums whitespace-nowrap ${
+                          row.isFull
+                            ? 'text-rose-600'
+                            : isLow
+                              ? 'text-amber-700'
+                              : 'text-emerald-700'
+                        }`}
+                      >
+                        {bakerTicketScope === 'todas'
+                          ? `Ref ${row.refugioRemaining} · Zak ${row.zakiaRemaining}`
+                          : row.isFull
+                            ? 'Lleno'
+                            : `${row.remaining} libres`}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+              {accumulationMatrix.grandTotalPieces > 0 && (
+                <tfoot>
+                  <tr className="bg-slate-900 text-white border-t-2 border-slate-900">
+                    <td className="py-2 px-2.5 font-bold whitespace-nowrap">TOTAL DEL DÍA</td>
+                    {accumulationMatrix.flavorsSorted.map(f => (
+                      <td
+                        key={`total_${f.flavor}`}
+                        className="py-2 px-2.5 text-right font-mono font-bold tabular-nums whitespace-nowrap"
+                      >
+                        {f.total}
+                      </td>
+                    ))}
+                    <td className="py-2 px-2.5 text-right font-mono font-black text-sm tabular-nums whitespace-nowrap text-amber-300">
+                      {accumulationMatrix.grandTotalPieces}
+                    </td>
+                    <td className="py-2 px-2.5 text-right text-[11px] text-slate-300 whitespace-nowrap tabular-nums">
+                      {accumulationMatrix.totalOrders}{' '}
+                      {accumulationMatrix.totalOrders === 1 ? 'pedido' : 'pedidos'}
+                    </td>
+                  </tr>
+                </tfoot>
+              )}
+            </table>
+          </div>
+        )}
+
+        {/* Total por Tipo + Ticket Panaderos (compactos lado a lado) */}
+        <div className="pt-2 border-t border-slate-100 grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+          <div className="lg:col-span-7 space-y-2">
+            <div className="flex items-baseline justify-between">
+              <h3 className="text-sm font-bold text-slate-900">Acumulado Total del Día por Tipo</h3>
+              <span className="font-mono font-black text-base text-[#D95D39] tabular-nums">
                 {accumulationMatrix.grandTotalPieces} baguettes
               </span>
             </div>
 
             {accumulationMatrix.flavorsSorted.length === 0 ? (
-              <div className="rounded-xl border border-slate-200 bg-[#FAF8F6] p-6 text-center text-xs text-slate-500">
+              <div className="rounded-xl border border-slate-200 bg-[#FAF8F6] p-4 text-center text-xs text-slate-500">
                 Sin totales acumulados todavía para esta fecha.
               </div>
             ) : (
@@ -1687,25 +2020,22 @@ export const BaguetteOrdersManager: React.FC<BaguetteOrdersManagerProps> = ({
                 {accumulationMatrix.flavorsSorted.map(item => (
                   <div
                     key={item.flavor}
-                    className="px-4 py-3 bg-white flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                    className="px-3 py-1.5 bg-white flex flex-wrap items-center justify-between gap-2"
                   >
-                    <div className="min-w-0">
-                      <div className="text-sm sm:text-base font-bold text-slate-900">
-                        {item.flavor}
-                      </div>
-                      <div className="text-xs text-slate-600 mt-0.5 tabular-nums">
+                    <div className="min-w-0 flex flex-wrap items-baseline gap-x-2">
+                      <span className="text-sm font-bold text-slate-900">{item.flavor}</span>
+                      <span className="text-xs text-slate-500 tabular-nums">
                         {item.hours.map((h, idx) => (
                           <span key={`${item.flavor}_${h.hour}`}>
-                            {idx > 0 && <span className="mx-1.5 text-slate-300">·</span>}
-                            <span className="font-mono text-slate-500">{h.hourLabel}:</span>{' '}
-                            <strong className="font-mono text-slate-900">{h.quantity}</strong>
+                            {idx > 0 && <span className="mx-1 text-slate-300">·</span>}
+                            <span className="font-mono">{h.hourLabel}:</span>{' '}
+                            <strong className="font-mono text-slate-800">{h.quantity}</strong>
                           </span>
                         ))}
-                      </div>
+                      </span>
                     </div>
-
-                    <div className="font-mono font-black text-xl text-slate-950 tabular-nums shrink-0">
-                      {item.total} <span className="text-xs font-semibold text-slate-500">pzs</span>
+                    <div className="font-mono font-black text-base text-slate-950 tabular-nums shrink-0">
+                      {item.total} <span className="text-[11px] font-semibold text-slate-500">pzs</span>
                     </div>
                   </div>
                 ))}
@@ -1713,17 +2043,15 @@ export const BaguetteOrdersManager: React.FC<BaguetteOrdersManagerProps> = ({
             )}
           </div>
 
-          {/* Ticket Consolidado listo para Imprimir / Enviar a Panaderos */}
-          <div className="lg:col-span-5 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h3 className="text-sm sm:text-base font-bold text-slate-900">
-                Ticket para Panaderos
-              </h3>
+          {/* Ticket Panaderos */}
+          <div className="lg:col-span-5 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-sm font-bold text-slate-900">Ticket para Panaderos</h3>
               {activeHoursForBakerFilter.length > 1 && (
                 <select
                   value={bakerHourFilter}
                   onChange={e => setBakerHourFilter(e.target.value)}
-                  className="px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-semibold text-slate-700 bg-white outline-none cursor-pointer"
+                  className="px-2 py-1 rounded-lg border border-slate-200 text-xs font-semibold text-slate-700 bg-white outline-none cursor-pointer"
                   aria-label="Filtrar ticket panadero por horario"
                 >
                   <option value="todos">Todo el día</option>
@@ -1736,81 +2064,61 @@ export const BaguetteOrdersManager: React.FC<BaguetteOrdersManagerProps> = ({
               )}
             </div>
 
-            <div className="rounded-xl bg-[#FAF8F6] border border-slate-200 p-4 font-mono text-slate-900 space-y-3">
-              <div className="text-center pb-2.5 border-b border-dashed border-slate-300 space-y-0.5">
-                <div className="text-xs font-bold tracking-wide">PANADERÍA SANTA FÉ</div>
-                <div className="text-sm font-black">PRODUCCIÓN BAGUETTES</div>
-                <div className="text-[11px] font-bold text-slate-700">
-                  {bakerProductionData.scopeLabel}
-                </div>
-                <div className="text-[11px] text-slate-600">
-                  {bakerProductionData.dateFormatted}
-                  {bakerProductionData.hourFilterLabel ? ` · ${bakerProductionData.hourFilterLabel}` : ''}
-                </div>
+            <div className="rounded-xl bg-[#FAF8F6] border border-slate-200 p-3 font-mono text-slate-900 space-y-2">
+              <div className="flex items-center justify-between text-[11px] pb-1.5 border-b border-dashed border-slate-300">
+                <span className="font-black">PRODUCCIÓN · {bakerProductionData.scopeLabel}</span>
+                <span className="font-bold text-[#D95D39]">
+                  {bakerProductionData.totalPieces} pzs ({bakerProductionData.totalOrders} ped.)
+                </span>
               </div>
-
               {bakerProductionData.totalPieces === 0 ? (
-                <div className="py-5 text-center font-sans text-xs text-slate-500">
-                  Sin baguettes programadas para este filtro.
+                <div className="py-2 text-center font-sans text-xs text-slate-500">
+                  Sin baguettes programadas.
                 </div>
               ) : (
-                <>
-                  <div className="divide-y divide-dotted divide-slate-300">
-                    {bakerProductionData.flavorTotals.map(item => (
-                      <div
-                        key={item.flavor}
-                        className="py-1.5 flex items-baseline justify-between gap-2 text-sm"
-                      >
-                        <span className="font-sans font-semibold text-slate-800">{item.flavor}</span>
-                        <span className="font-black tabular-nums text-base text-slate-950">
-                          {item.quantity} <span className="text-xs font-semibold text-slate-500">pzs</span>
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-
-                  <div className="pt-2 border-t-2 border-dashed border-slate-400 flex items-baseline justify-between">
-                    <div className="text-xs font-black">TOTAL A HORNEAR</div>
-                    <div className="text-2xl font-black tabular-nums text-[#D95D39]">
-                      {bakerProductionData.totalPieces}{' '}
-                      <span className="text-xs font-bold text-slate-700">pzs</span>
+                <div className="divide-y divide-dotted divide-slate-300">
+                  {bakerProductionData.flavorTotals.map(item => (
+                    <div
+                      key={item.flavor}
+                      className="py-1 flex items-baseline justify-between gap-2 text-xs"
+                    >
+                      <span className="font-sans font-semibold text-slate-800">{item.flavor}</span>
+                      <span className="font-black tabular-nums text-sm text-slate-950">
+                        {item.quantity} pzs
+                      </span>
                     </div>
-                  </div>
-                </>
+                  ))}
+                </div>
               )}
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
               <button
                 id="bag-print-baker-ticket-btn"
                 type="button"
                 disabled={bakerProductionData.totalPieces === 0}
                 onClick={() => printBakerBaguetteTicket(bakerProductionData, settings)}
-                className="flex-1 min-h-[42px] px-4 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:bg-slate-200 disabled:text-slate-400 disabled:cursor-not-allowed text-white text-xs sm:text-sm font-bold flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap"
+                className="flex-1 h-9 px-3 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:bg-slate-200 disabled:text-slate-400 disabled:cursor-not-allowed text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
               >
-                <Printer className="w-4 h-4" />
-                <span>Imprimir Ticket Panaderos</span>
+                <Printer className="w-3.5 h-3.5" />
+                <span>Imprimir Panaderos</span>
               </button>
-
               <button
                 type="button"
                 disabled={bakerProductionData.totalPieces === 0}
                 onClick={handleCopyBakerTicket}
-                className="min-h-[42px] px-3 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 text-xs font-semibold text-slate-700 flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-                title="Copiar resumen en texto"
+                className="h-9 px-2.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 text-xs font-semibold text-slate-700 flex items-center gap-1 cursor-pointer"
               >
-                {copiedBakerText ? <Check className="w-4 h-4 text-emerald-600" /> : <Copy className="w-4 h-4" />}
+                {copiedBakerText ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
                 <span>{copiedBakerText ? 'Copiado' : 'Copiar'}</span>
               </button>
-
               <button
                 type="button"
                 disabled={bakerProductionData.totalPieces === 0}
                 onClick={handleWhatsAppBakerTicket}
-                className="min-h-[42px] px-3 rounded-xl border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 disabled:opacity-40 text-xs font-semibold text-emerald-800 flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-                title="Enviar resumen por WhatsApp a panaderos"
+                className="h-9 px-2.5 rounded-lg border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 disabled:opacity-40 text-xs font-semibold text-emerald-800 flex items-center gap-1 cursor-pointer"
               >
-                <MessageCircle className="w-4 h-4" />
+                <MessageCircle className="w-3.5 h-3.5" />
                 <span>WhatsApp</span>
               </button>
             </div>
@@ -1819,22 +2127,21 @@ export const BaguetteOrdersManager: React.FC<BaguetteOrdersManagerProps> = ({
       </section>
 
       {/* ===================================================================== */}
-      {/* 4. LISTA DE PEDIDOS DEL DÍA (DEL CENTRO SELECCIONADO)                 */}
+      {/* 4. LISTA COMPACTA DE PEDIDOS DEL DÍA CON BOTÓN DE COBRO DIRECTO       */}
       {/* ===================================================================== */}
       <section className="bg-white rounded-2xl border border-slate-200 overflow-hidden">
-        <div className="p-4 sm:p-5 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h2 className="text-base sm:text-lg font-bold text-slate-900">
+        <div className="px-3.5 py-2.5 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-baseline gap-2">
+            <h2 className="text-base font-black text-slate-900">
               Pedidos de {getBranchDisplayName(selectedBranch)}
             </h2>
-            <p className="text-xs text-slate-500 tabular-nums">
-              {branchDateOrders.length} {branchDateOrders.length === 1 ? 'pedido' : 'pedidos'}
-              <span className="mx-1.5" aria-hidden="true">·</span>
-              {selectedBranch === 'zakia' ? daySummary.zakiaPieces : daySummary.refugioPieces} baguettes en total
-            </p>
+            <span className="text-xs text-slate-500 tabular-nums">
+              {branchDateOrders.length} {branchDateOrders.length === 1 ? 'pedido' : 'pedidos'} ·{' '}
+              {selectedBranch === 'zakia' ? daySummary.zakiaPieces : daySummary.refugioPieces} pzs
+            </span>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
             <div className="relative">
               <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
               <input
@@ -1842,14 +2149,14 @@ export const BaguetteOrdersManager: React.FC<BaguetteOrdersManagerProps> = ({
                 value={searchQuery}
                 onChange={e => setSearchQuery(e.target.value)}
                 placeholder="Buscar cliente o #..."
-                className="pl-8 pr-3 py-1.5 rounded-lg border border-slate-200 text-xs text-slate-800 w-40 sm:w-48 outline-none focus:border-[#D95D39]"
+                className="pl-7 pr-2.5 py-1 rounded-lg border border-slate-200 text-xs text-slate-800 w-36 sm:w-44 outline-none focus:border-[#D95D39]"
               />
             </div>
 
             <select
               value={hourListFilter}
               onChange={e => setHourListFilter(e.target.value)}
-              className="px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-semibold text-slate-700 bg-white outline-none cursor-pointer"
+              className="px-2 py-1 rounded-lg border border-slate-200 text-xs font-semibold text-slate-700 bg-white outline-none cursor-pointer"
               aria-label="Filtrar pedidos por horario"
             >
               <option value="todos">Todas las horas</option>
@@ -1873,7 +2180,7 @@ export const BaguetteOrdersManager: React.FC<BaguetteOrdersManagerProps> = ({
                   key={tab.id}
                   type="button"
                   onClick={() => setStatusFilter(tab.id)}
-                  className={`px-2 py-1 rounded-md font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                  className={`px-2 py-0.5 rounded-md font-semibold transition-colors cursor-pointer whitespace-nowrap ${
                     statusFilter === tab.id
                       ? 'bg-white text-slate-900 shadow-2xs'
                       : 'text-slate-600 hover:text-slate-900'
@@ -1887,14 +2194,15 @@ export const BaguetteOrdersManager: React.FC<BaguetteOrdersManagerProps> = ({
         </div>
 
         {filteredBranchOrders.length === 0 ? (
-          <div className="p-8 text-center space-y-1">
+          <div className="p-6 text-center space-y-1">
             <p className="text-sm font-semibold text-slate-700">
               {branchDateOrders.length === 0
                 ? `Aún no hay pedidos de baguettes en ${getBranchDisplayName(selectedBranch)} para esta fecha.`
                 : 'Ningún pedido coincide con los filtros seleccionados.'}
             </p>
             <p className="text-xs text-slate-500">
-              Registra el primer pedido arriba y se le asignará automáticamente el <strong>Pedido #{formatBaguetteOrderNumber(nextOrderNumber)}</strong>.
+              Registra el primer pedido arriba y se le asignará automáticamente el{' '}
+              <strong>Pedido #{formatBaguetteOrderNumber(nextOrderNumber)}</strong>.
             </p>
           </div>
         ) : (
@@ -1903,6 +2211,15 @@ export const BaguetteOrdersManager: React.FC<BaguetteOrdersManagerProps> = ({
               const orderNum = extractOrderNumber(order);
               const paddedOrderNum = formatBaguetteOrderNumber(orderNum);
               const totalPzs = getOrderTotalPieces(order);
+              const totalAmt = getOrderTotalAmount(order);
+              const isPaid = order.paymentStatus === 'pagado';
+              const paidMethodShort =
+                order.paidMethod === 'tarjeta' || order.paidMethod === 'mercadopago'
+                  ? 'Tarjeta'
+                  : order.paidMethod === 'transferencia'
+                    ? 'Transf.'
+                    : 'Efectivo';
+
               const statusLabel =
                 order.deliveryStatus === 'entregado'
                   ? 'Entregado'
@@ -1919,58 +2236,58 @@ export const BaguetteOrdersManager: React.FC<BaguetteOrdersManagerProps> = ({
               return (
                 <div
                   key={order.id}
-                  className="px-4 py-3 hover:bg-slate-50/70 transition-colors flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                  className="px-3.5 py-2 hover:bg-slate-50/70 transition-colors flex flex-col sm:flex-row sm:items-center justify-between gap-2"
                 >
-                  <div className="min-w-0 space-y-1">
-                    <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-                      <span className="font-mono tabular-nums text-sm font-bold text-[#D95D39]">
-                        Pedido #{paddedOrderNum}
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-xs sm:text-sm">
+                      <span className="font-mono tabular-nums font-black text-[#D95D39]">
+                        #{paddedOrderNum}
                       </span>
-                      <span className="text-slate-300" aria-hidden="true">·</span>
-                      <span className="text-sm font-bold text-slate-900 truncate">
-                        {order.customerName}
-                      </span>
-                      <span className="text-slate-300" aria-hidden="true">·</span>
-                      <span className="font-mono tabular-nums text-xs font-semibold text-slate-700">
+                      <span className="font-bold text-slate-900 truncate">{order.customerName}</span>
+                      <span className="font-mono tabular-nums text-xs font-bold text-slate-700 bg-slate-100 px-1.5 py-0.5 rounded">
                         {formatHourLabel12(order.deliveryTime)}
                       </span>
-                      {order.customerPhone && (
-                        <>
-                          <span className="text-slate-300" aria-hidden="true">·</span>
-                          <span className="font-mono text-xs text-slate-500">
-                            {order.customerPhone}
-                          </span>
-                        </>
-                      )}
+                      <span className="text-xs text-slate-600 tabular-nums">
+                        {(order.items || [])
+                          .filter(it => (Number(it.quantity) || 0) > 0)
+                          .map((it, idx) => (
+                            <span key={`${order.id}_${it.name}_${idx}`}>
+                              {idx > 0 && <span className="mx-1 text-slate-300">·</span>}
+                              <strong className="text-slate-900">{it.quantity}</strong> {it.name}
+                            </span>
+                          ))}
+                      </span>
+                      <span className="font-mono font-black text-slate-900 tabular-nums">
+                        ({totalPzs} pzs · ${totalAmt.toFixed(0)})
+                      </span>
                     </div>
-
-                    <div className="text-xs text-slate-600 tabular-nums">
-                      {(order.items || [])
-                        .filter(it => (Number(it.quantity) || 0) > 0)
-                        .map((it, idx) => (
-                          <span key={`${order.id}_${it.name}_${idx}`}>
-                            {idx > 0 && <span className="mx-1.5 text-slate-300">·</span>}
-                            <strong className="text-slate-900">{it.quantity}</strong> {it.name}
-                          </span>
-                        ))}
-                      <span className="mx-1.5 text-slate-300">—</span>
-                      <strong className="font-mono text-slate-900">{totalPzs} pzs</strong>
-                      <span className="mx-1.5 text-slate-300">·</span>
-                      <strong className="font-mono text-emerald-800">
-                        ${getOrderTotalAmount(order).toFixed(2)}
-                      </strong>
-                    </div>
-
                     {order.notes && (
-                      <p className="text-xs text-slate-500 italic">Nota: {order.notes}</p>
+                      <p className="text-[11px] text-slate-500 italic mt-0.5">Nota: {order.notes}</p>
                     )}
                   </div>
 
                   <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                    {isPaid ? (
+                      <span className="px-2 py-1 rounded-lg bg-emerald-50 border border-emerald-300 text-emerald-800 text-[11px] font-black inline-flex items-center gap-1 whitespace-nowrap">
+                        <CheckCircle2 className="w-3 h-3" />
+                        <span>Pagado · {paidMethodShort}</span>
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => handleStartCheckoutExisting(order)}
+                        className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black inline-flex items-center gap-1 cursor-pointer whitespace-nowrap shadow-2xs"
+                        title={`Cobrar Pedido #${paddedOrderNum}`}
+                      >
+                        <Banknote className="w-3.5 h-3.5" />
+                        <span>Cobrar ${totalAmt.toFixed(0)}</span>
+                      </button>
+                    )}
+
                     <button
                       type="button"
                       onClick={() => handleCycleStatus(order)}
-                      className={`px-2.5 py-1.5 rounded-lg border text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${statusColor}`}
+                      className={`px-2 py-1 rounded-lg border text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${statusColor}`}
                       title="Cambiar estado (Pendiente → Listo → Entregado)"
                     >
                       {statusLabel}
@@ -1979,20 +2296,18 @@ export const BaguetteOrdersManager: React.FC<BaguetteOrdersManagerProps> = ({
                     <button
                       type="button"
                       onClick={() => printCustomerBaguetteTicket(order, settings)}
-                      className="px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                      className="px-2 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
                       title={`Imprimir ticket cliente Pedido #${paddedOrderNum}`}
-                      aria-label={`Imprimir ticket cliente Pedido #${paddedOrderNum}`}
                     >
-                      <Printer className="w-3.5 h-3.5" />
+                      <Printer className="w-3 h-3" />
                       <span>Ticket</span>
                     </button>
 
                     <button
                       type="button"
                       onClick={() => handleWhatsAppCustomerTicket(order)}
-                      className="p-2 rounded-lg border border-slate-200 bg-white hover:bg-emerald-50 text-emerald-700 cursor-pointer"
-                      title={`Enviar resumen por WhatsApp a ${order.customerName}`}
-                      aria-label={`Enviar WhatsApp a ${order.customerName}`}
+                      className="p-1.5 rounded-lg border border-slate-200 bg-white hover:bg-emerald-50 text-emerald-700 cursor-pointer"
+                      title={`Enviar WhatsApp a ${order.customerName}`}
                     >
                       <MessageCircle className="w-3.5 h-3.5" />
                     </button>
@@ -2000,19 +2315,18 @@ export const BaguetteOrdersManager: React.FC<BaguetteOrdersManagerProps> = ({
                     <button
                       type="button"
                       onClick={() => handleStartEdit(order)}
-                      className="p-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 cursor-pointer"
-                      title={`Editar Pedido #${orderNum}`}
-                      aria-label={`Editar Pedido #${orderNum}`}
+                      className="p-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 cursor-pointer"
+                      title={`Editar Pedido #${paddedOrderNum}`}
                     >
                       <Edit3 className="w-3.5 h-3.5" />
                     </button>
 
                     {confirmDeleteId === order.id ? (
-                      <div className="flex items-center gap-1 bg-rose-50 border border-rose-200 rounded-lg px-2 py-1">
+                      <div className="flex items-center gap-1 bg-rose-50 border border-rose-200 rounded-lg px-2 py-0.5">
                         <button
                           type="button"
                           onClick={() => handleConfirmDelete(order)}
-                          className="text-xs font-bold text-rose-700 hover:text-rose-900 cursor-pointer"
+                          className="text-[11px] font-bold text-rose-700 hover:text-rose-900 cursor-pointer"
                         >
                           Eliminar
                         </button>
@@ -2022,16 +2336,15 @@ export const BaguetteOrdersManager: React.FC<BaguetteOrdersManagerProps> = ({
                           className="text-slate-400 hover:text-slate-700 cursor-pointer"
                           aria-label="Cancelar"
                         >
-                          <X className="w-3.5 h-3.5" />
+                          <X className="w-3 h-3" />
                         </button>
                       </div>
                     ) : (
                       <button
                         type="button"
                         onClick={() => setConfirmDeleteId(order.id)}
-                        className="p-2 rounded-lg border border-slate-200 bg-white hover:bg-rose-50 text-slate-500 hover:text-rose-700 cursor-pointer"
-                        title={`Eliminar Pedido #${orderNum}`}
-                        aria-label={`Eliminar Pedido #${orderNum}`}
+                        className="p-1.5 rounded-lg border border-slate-200 bg-white hover:bg-rose-50 text-slate-500 hover:text-rose-700 cursor-pointer"
+                        title={`Eliminar Pedido #${paddedOrderNum}`}
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
@@ -2043,6 +2356,255 @@ export const BaguetteOrdersManager: React.FC<BaguetteOrdersManagerProps> = ({
           </div>
         )}
       </section>
+
+      {/* ===================================================================== */}
+      {/* 5. MODAL DE COBRO DIRECTO DESDE PEDIDOS BAGUETTES                     */}
+      {/* ===================================================================== */}
+      {checkoutOrder && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-3">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-md overflow-hidden">
+            {/* Header */}
+            <div className="bg-slate-900 text-white px-4 py-3 flex items-center justify-between">
+              <div>
+                <div className="text-xs text-amber-300 font-bold uppercase tracking-wider">
+                  Cobrar Pedido Baguettes
+                </div>
+                <div className="font-mono font-black text-lg leading-tight">
+                  Pedido #{formatBaguetteOrderNumber(extractOrderNumber(checkoutOrder))} ·{' '}
+                  {checkoutOrder.customerName}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setCheckoutOrder(null);
+                  setCheckoutIsNew(false);
+                }}
+                className="p-1.5 rounded-lg text-slate-300 hover:bg-slate-800 hover:text-white cursor-pointer"
+                aria-label="Cerrar cobro"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-4 space-y-4">
+              {/* Resumen compacto del pedido */}
+              <div className="rounded-xl bg-[#FAF8F6] border border-slate-200 p-3 flex items-center justify-between">
+                <div className="text-xs text-slate-600">
+                  <div className="font-bold text-slate-900">
+                    {getOrderTotalPieces(checkoutOrder)} baguettes ·{' '}
+                    {formatHourLabel12(checkoutOrder.deliveryTime)}
+                  </div>
+                  <div className="mt-0.5 truncate max-w-[210px]">
+                    {(checkoutOrder.items || [])
+                      .filter(i => (Number(i.quantity) || 0) > 0)
+                      .map(i => `${i.quantity} ${i.name}`)
+                      .join(', ')}
+                  </div>
+                </div>
+                <div className="font-mono font-black text-2xl text-slate-950 tabular-nums">
+                  ${checkoutTotalAmount.toFixed(2)}
+                </div>
+              </div>
+
+              {/* Selector de método de pago */}
+              <div className="grid grid-cols-3 gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    playBeep(680, 'sine', 0.03);
+                    setCheckoutMethod('efectivo');
+                    setCashReceivedInput(String(checkoutTotalAmount));
+                  }}
+                  className={`py-2.5 px-2 rounded-xl border-2 text-xs font-black flex flex-col items-center gap-1 cursor-pointer transition-all ${
+                    checkoutMethod === 'efectivo'
+                      ? 'border-emerald-600 bg-emerald-50 text-emerald-900'
+                      : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                  }`}
+                >
+                  <Banknote className="w-5 h-5" />
+                  <span>Efectivo</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    playBeep(680, 'sine', 0.03);
+                    setCheckoutMethod('tarjeta');
+                  }}
+                  className={`py-2.5 px-2 rounded-xl border-2 text-xs font-black flex flex-col items-center gap-1 cursor-pointer transition-all ${
+                    checkoutMethod === 'tarjeta'
+                      ? 'border-sky-600 bg-sky-50 text-sky-900'
+                      : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                  }`}
+                >
+                  <CreditCard className="w-5 h-5" />
+                  <span>Tarjeta</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    playBeep(680, 'sine', 0.03);
+                    setCheckoutMethod('transferencia');
+                  }}
+                  className={`py-2.5 px-2 rounded-xl border-2 text-xs font-black flex flex-col items-center gap-1 cursor-pointer transition-all ${
+                    checkoutMethod === 'transferencia'
+                      ? 'border-violet-600 bg-violet-50 text-violet-900'
+                      : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                  }`}
+                >
+                  <Building2 className="w-5 h-5" />
+                  <span>Transferencia</span>
+                </button>
+              </div>
+
+              {/* Contenido según método */}
+              {checkoutMethod === 'efectivo' && (
+                <div className="space-y-3">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">
+                      Efectivo recibido
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      step="any"
+                      value={cashReceivedInput}
+                      onChange={e => setCashReceivedInput(e.target.value)}
+                      className="w-full h-11 px-3 rounded-xl border-2 border-slate-300 font-mono font-black text-xl text-slate-950 focus:border-emerald-600 outline-none"
+                    />
+                  </div>
+
+                  <div className="flex flex-wrap gap-1.5">
+                    {[checkoutTotalAmount, 100, 200, 500, 1000]
+                      .filter((v, idx, arr) => v >= checkoutTotalAmount && arr.indexOf(v) === idx)
+                      .slice(0, 5)
+                      .map(bill => (
+                        <button
+                          key={bill}
+                          type="button"
+                          onClick={() => setCashReceivedInput(String(bill))}
+                          className="px-2.5 py-1 rounded-lg border border-slate-200 bg-slate-50 hover:bg-emerald-50 hover:border-emerald-300 font-mono text-xs font-bold text-slate-800 cursor-pointer"
+                        >
+                          {bill === checkoutTotalAmount ? 'Exacto' : `$${bill}`}
+                        </button>
+                      ))}
+                  </div>
+
+                  <div className="rounded-xl bg-emerald-50 border border-emerald-200 px-3.5 py-2.5 flex items-center justify-between">
+                    <span className="text-xs font-bold text-emerald-900">Cambio a devolver:</span>
+                    <span className="font-mono font-black text-xl text-emerald-800 tabular-nums">
+                      ${cashChange.toFixed(2)}
+                    </span>
+                  </div>
+                </div>
+              )}
+
+              {checkoutMethod === 'tarjeta' && (
+                <div className="rounded-xl bg-sky-50 border border-sky-200 p-3 text-xs text-sky-950 space-y-1">
+                  <div className="font-bold">
+                    Terminal Mercado Pago Point · {getBranchDisplayName(getOrderBranch(checkoutOrder))}
+                  </div>
+                  <p className="text-sky-800">
+                    Al presionar el botón de abajo se enviará el cobro de{' '}
+                    <strong className="font-mono">${checkoutTotalAmount.toFixed(2)}</strong> directamente a la terminal física.
+                  </p>
+                </div>
+              )}
+
+              {checkoutMethod === 'transferencia' && (
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-bold text-slate-700">
+                    Referencia / Folio de transferencia (opcional)
+                  </label>
+                  <input
+                    type="text"
+                    value={transferRefInput}
+                    onChange={e => setTransferRefInput(e.target.value)}
+                    placeholder="Ej. SPEI 123456"
+                    className="w-full h-10 px-3 rounded-xl border border-slate-300 text-sm font-mono text-slate-900 focus:border-violet-600 outline-none"
+                  />
+                </div>
+              )}
+
+              {/* Checkbox imprimir ticket al cobrar */}
+              <label className="flex items-center gap-2 text-xs font-semibold text-slate-700 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={autoPrintAfterPay}
+                  onChange={e => setAutoPrintAfterPay(e.target.checked)}
+                  className="w-4 h-4 rounded accent-slate-900"
+                />
+                <span>Imprimir ticket del cliente al confirmar cobro</span>
+              </label>
+
+              {/* Botón final de cobro */}
+              {checkoutMethod === 'tarjeta' ? (
+                <button
+                  type="button"
+                  onClick={() => setMpModalOpen(true)}
+                  className="w-full h-12 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-sm sm:text-base font-black flex items-center justify-center gap-2 cursor-pointer shadow-sm"
+                >
+                  <CreditCard className="w-5 h-5" />
+                  <span>Enviar a Terminal (${checkoutTotalAmount.toFixed(2)})</span>
+                </button>
+              ) : checkoutMethod === 'efectivo' ? (
+                <button
+                  type="button"
+                  disabled={!cashIsSufficient}
+                  onClick={() =>
+                    completeOrderPayment('efectivo', {
+                      amountPaid: cashReceivedNum,
+                      change: cashChange
+                    })
+                  }
+                  className="w-full h-12 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-300 disabled:cursor-not-allowed text-white text-sm sm:text-base font-black flex items-center justify-center gap-2 cursor-pointer shadow-sm"
+                >
+                  <CheckCircle2 className="w-5 h-5" />
+                  <span>Confirmar Cobro en Efectivo</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() =>
+                    completeOrderPayment('transferencia', {
+                      amountPaid: checkoutTotalAmount,
+                      change: 0,
+                      reference: transferRefInput.trim() || undefined
+                    })
+                  }
+                  className="w-full h-12 rounded-xl bg-violet-600 hover:bg-violet-700 text-white text-sm sm:text-base font-black flex items-center justify-center gap-2 cursor-pointer shadow-sm"
+                >
+                  <CheckCircle2 className="w-5 h-5" />
+                  <span>Confirmar Transferencia (${checkoutTotalAmount.toFixed(2)})</span>
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal de Terminal Física Mercado Pago Point (integrado al cobro de Baguettes) */}
+      {checkoutOrder && (
+        <MercadoPagoPaymentModal
+          isOpen={mpModalOpen}
+          amount={checkoutTotalAmount}
+          folio={`BAG-${formatBaguetteOrderNumber(extractOrderNumber(checkoutOrder))}`}
+          customerName={checkoutOrder.customerName}
+          branch={getOrderBranch(checkoutOrder)}
+          onClose={() => setMpModalOpen(false)}
+          onPaymentApproved={details => {
+            completeOrderPayment('tarjeta', {
+              amountPaid: checkoutTotalAmount,
+              change: 0,
+              authCode: details.authCode,
+              last4: details.last4,
+              reference: details.reference
+            });
+          }}
+        />
+      )}
     </div>
   );
 };

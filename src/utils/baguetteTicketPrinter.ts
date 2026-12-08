@@ -315,6 +315,22 @@ export function printCustomerBaguetteTicket(
     })
     .join('');
 
+  const paymentMethodLabel =
+    order.paidMethod === 'tarjeta' || order.paidMethod === 'mercadopago'
+      ? 'TARJETA'
+      : order.paidMethod === 'transferencia'
+        ? 'TRANSFERENCIA'
+        : 'EFECTIVO';
+  const isPaid = order.paymentStatus === 'pagado';
+  const paymentBadgeHtml = isPaid
+    ? `<div style="border:1.5px solid #000; padding:3px 4px; margin-top:5px; text-align:center; font-size:11px; font-weight:900;">
+         *** PAGADO (${escapeHtml(paymentMethodLabel)}) ***
+         ${order.paidReference ? `<div style="font-size:9.5px; font-weight:700;">Ref: ${escapeHtml(order.paidReference)}</div>` : ''}
+       </div>`
+    : `<div style="margin-top:4px; text-align:center; font-size:10.5px; font-weight:900;">
+         PAGO PENDIENTE AL RECOGER
+       </div>`;
+
   const html = `<!DOCTYPE html>
 <html lang="es">
 <head>
@@ -391,6 +407,7 @@ export function printCustomerBaguetteTicket(
     <span>TOTAL:</span>
     <span>$${totalAmount.toFixed(2)}</span>
   </div>
+  ${paymentBadgeHtml}
   ${
     order.notes
       ? `<div class="divider"></div><div style="font-size: 10.5px;"><span class="bold">Nota:</span> ${escapeHtml(order.notes)}</div>`

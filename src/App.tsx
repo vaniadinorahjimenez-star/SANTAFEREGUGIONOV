@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, lazy, Suspense } from 'react';
 import { 
   Settings, 
   BreadProduct, 
@@ -57,6 +57,7 @@ import {
   mergeOperationalExpenses,
   mergeSupplierBills,
   markOrderAsDeleted,
+  unmarkOrderAsDeleted,
   markTicketAsDeleted,
   markOperationalExpenseAsDeleted,
   markSupplierBillAsDeleted,
@@ -82,18 +83,21 @@ import {
 import { safeSetItem, safeSetJson, loadFromIndexedDB, hydrateBillsWithMedia, saveSupplierMediaItem, deleteSupplierMediaItem } from './utils/safeStorage';
 import { Navbar, ActiveTabType } from './components/Navbar';
 import { PosCounter } from './components/PosCounter/PosCounter';
-import { OrdersManager } from './components/Orders/OrdersManager';
-import { BaguetteOrdersManager } from './components/BaguetteOrders/BaguetteOrdersManager';
-import { VipCustomersManager } from './components/VipCustomers/VipCustomersManager';
-import { BakersWorkshop } from './components/Bakers/BakersWorkshop';
-import { ExpensesManager } from './components/Expenses/ExpensesManager';
-import { LoyaltyManager } from './components/Loyalty/LoyaltyManager';
-import { SalesHistory } from './components/SalesHistory/SalesHistory';
-import { ProductionAnalytics } from './components/Analytics/ProductionAnalytics';
-import { AdminSettings } from './components/AdminSettings/AdminSettings';
-import { SociosPortal } from './components/Socios/SociosPortal';
-import { SelfCheckoutKiosk } from './components/SelfCheckout/SelfCheckoutKiosk';
 import { PasswordProtectionModal } from './components/Common/PasswordProtectionModal';
+import { OfflineIndicator } from './components/Common/OfflineIndicator';
+
+// Carga diferida de módulos secundarios para que entrar a Mostrador sea casi instantáneo (sin cargar xlsx/recharts al inicio)
+const OrdersManager = lazy(() => import('./components/Orders/OrdersManager').then(m => ({ default: m.OrdersManager })));
+const BaguetteOrdersManager = lazy(() => import('./components/BaguetteOrders/BaguetteOrdersManager').then(m => ({ default: m.BaguetteOrdersManager })));
+const VipCustomersManager = lazy(() => import('./components/VipCustomers/VipCustomersManager').then(m => ({ default: m.VipCustomersManager })));
+const BakersWorkshop = lazy(() => import('./components/Bakers/BakersWorkshop').then(m => ({ default: m.BakersWorkshop })));
+const ExpensesManager = lazy(() => import('./components/Expenses/ExpensesManager').then(m => ({ default: m.ExpensesManager })));
+const LoyaltyManager = lazy(() => import('./components/Loyalty/LoyaltyManager').then(m => ({ default: m.LoyaltyManager })));
+const SalesHistory = lazy(() => import('./components/SalesHistory/SalesHistory').then(m => ({ default: m.SalesHistory })));
+const ProductionAnalytics = lazy(() => import('./components/Analytics/ProductionAnalytics').then(m => ({ default: m.ProductionAnalytics })));
+const AdminSettings = lazy(() => import('./components/AdminSettings/AdminSettings').then(m => ({ default: m.AdminSettings })));
+const SociosPortal = lazy(() => import('./components/Socios/SociosPortal').then(m => ({ default: m.SociosPortal })));
+const SelfCheckoutKiosk = lazy(() => import('./components/SelfCheckout/SelfCheckoutKiosk').then(m => ({ default: m.SelfCheckoutKiosk })));
 import { 
   syncWithCloud, 
   fetchAndMergeCloud, 
@@ -325,13 +329,37 @@ export default function App() {
   const keepPrevIfSame = <T,>(prev: T, next: T): T => {
     try {
       if (prev === next) return prev;
-      if (
-        Array.isArray(prev) &&
-        Array.isArray(next) &&
-        prev.length === next.length &&
-        JSON.stringify(prev) === JSON.stringify(next)
-      ) {
-        return prev;
+      if (Array.isArray(prev) && Array.isArray(next) && prev.length === next.length) {
+        if (prev.length === 0) return prev;
+        // Para arreglos grandes (miles de tickets), comparación rápida O(N) por campos clave sin congelar con JSON.stringify
+        if (prev.length > 250) {
+          let allSame = true;
+          for (let i = 0; i < prev.length; i++) {
+            const a: any = prev[i];
+            const b: any = next[i];
+            if (a === b) continue;
+            if (
+              !a || !b ||
+              a.id !== b.id ||
+              a.folio !== b.folio ||
+              a.total !== b.total ||
+              a.timestamp !== b.timestamp ||
+              a.updatedAt !== b.updatedAt ||
+              a.paymentMethod !== b.paymentMethod ||
+              a.status !== b.status ||
+              a.deliveryStatus !== b.deliveryStatus ||
+              (a.items?.length || 0) !== (b.items?.length || 0)
+            ) {
+              allSame = false;
+              break;
+            }
+          }
+          if (allSame) return prev;
+          return next;
+        }
+        if (JSON.stringify(prev) === JSON.stringify(next)) {
+          return prev;
+        }
       }
     } catch {}
     return next;
@@ -350,7 +378,9 @@ export default function App() {
 
   useEffect(() => {
     if (isFirstMountRef.current) return;
-    saveTickets(tickets);
+    // Debounce corto para no congelar el hilo principal al cobrar o recibir deltas de miles de tickets
+    const timer = setTimeout(() => saveTickets(tickets), 350);
+    return () => clearTimeout(timer);
   }, [tickets]);
 
   useEffect(() => {
@@ -396,19 +426,13 @@ export default function App() {
   useEffect(() => {
     isFirstMountRef.current = false;
 
-    // Restaurar respaldo completo desde IndexedDB si localStorage fue recortado por límite de 5MB
+    // Restaurar respaldo completo desde IndexedDB a memoria local SIN re-subir miles de tickets/fotos históricos al abrir la app
     loadFromIndexedDB<SaleTicket[]>(STORAGE_KEYS.TICKETS).then((idbTickets) => {
       if (Array.isArray(idbTickets) && idbTickets.length > 0) {
-        const localCurrent = loadTickets();
-        const localIds = new Set(localCurrent.map(t => t.id || t.folio));
-        const extraFromIdb = idbTickets.filter(t => (t.id || t.folio) && !localIds.has(t.id || t.folio));
         setTickets((prev) => {
           const merged = mergeTickets(prev, idbTickets);
           return merged.length > prev.length ? merged : prev;
         });
-        if (extraFromIdb.length > 0) {
-          syncWithCloud({ tickets: extraFromIdb }).catch(() => {});
-        }
       }
     }).catch(() => {});
 
@@ -419,13 +443,9 @@ export default function App() {
       const mergedBase = Array.isArray(idbBills) && idbBills.length > 0
         ? mergeSupplierBills(hydratedLocal.bills, idbBills)
         : hydratedLocal.bills;
-      return hydrateBillsWithMedia(mergedBase).then(({ bills: fullyHydrated, recoveredCount }) => {
+      return hydrateBillsWithMedia(mergedBase).then(({ bills: fullyHydrated }) => {
         if (fullyHydrated.length > 0) {
           setSupplierBills((prev) => keepPrevIfSame(prev, mergeSupplierBills(prev, fullyHydrated)));
-        }
-        const billsWithMedia = fullyHydrated.filter(b => b.receiptImageUrl || b.invoiceFileUrl);
-        if (recoveredCount > 0 || (Array.isArray(idbBills) && idbBills.length > loadSupplierBills().length)) {
-          syncWithCloud({ supplierBills: billsWithMedia.length > 0 ? billsWithMedia : fullyHydrated }).catch(() => {});
         }
       });
     }).catch(() => {});
@@ -433,7 +453,7 @@ export default function App() {
 
   // Cloud Synchronization: Combina en lugar de sobreescribir entre Computadora y Teléfono con Supabase
   useEffect(() => {
-    // 1. Inicializar conexión automática con Supabase + Pusher + SSE + chequeo ligero 7s
+    // 1. Inicializar conexión automática (ya realiza la carga inicial delta/IndexedDB + SSE + Supabase en un solo flujo sin duplicar descargas)
     const unsubFirebase = initFirebaseAutoSync((status) => {
       setFirebaseStatus(prev =>
         prev.connected === status.connected &&
@@ -448,37 +468,7 @@ export default function App() {
       );
     });
 
-    // 2. Descargar y combinar datos existentes en la nube al abrir la app de inmediato
-    fetchAndMergeCloud().then(res => {
-      if (res.success && res.mergedData) {
-        if (res.mergedData.orders && res.mergedData.orders.length > 0) {
-          setOrders(prev => keepPrevIfSame(prev, res.mergedData!.orders));
-        }
-        if (res.mergedData.tickets && res.mergedData.tickets.length > 0) {
-          setTickets(prev => keepPrevIfSame(prev, res.mergedData!.tickets));
-        }
-        if (res.mergedData.customers && res.mergedData.customers.length > 0) {
-          setCustomers(prev => keepPrevIfSame(prev, res.mergedData!.customers));
-        }
-        if (res.mergedData.operationalExpenses && res.mergedData.operationalExpenses.length > 0) {
-          setOperationalExpenses(prev => keepPrevIfSame(prev, res.mergedData!.operationalExpenses!));
-        }
-        if (res.mergedData.supplierBills && res.mergedData.supplierBills.length > 0) {
-          setSupplierBills(prev => keepPrevIfSame(prev, res.mergedData!.supplierBills!));
-        }
-        if (res.mergedData.vipCustomers && res.mergedData.vipCustomers.length > 0) {
-          setVipCustomers(prev => keepPrevIfSame(prev, res.mergedData!.vipCustomers!));
-        }
-        if (res.mergedData.vipOrders && res.mergedData.vipOrders.length > 0) {
-          setVipOrders(prev => keepPrevIfSame(prev, res.mergedData!.vipOrders!));
-        }
-        if (res.mergedData.driverCustomers && res.mergedData.driverCustomers.length > 0) {
-          setDriverCustomers(prev => keepPrevIfSame(prev, mergeDriverCustomers(prev, res.mergedData!.driverCustomers!)));
-        }
-      }
-    }).catch(console.warn);
-
-    // 3. Escuchar actualizaciones de la nube (Firebase + Pusher + SSE) y reflejarlas solo si cambiaron
+    // 2. Escuchar actualizaciones de la nube (Supabase + Pusher + SSE) y reflejarlas solo si cambiaron
     const unsubscribe = onCloudSyncUpdated((merged) => {
       if (merged.tickets) {
         const delT = getDeletedTicketIds();
@@ -825,6 +815,7 @@ export default function App() {
   };
 
   const handleSaveOrder = (newOrder: BakeryOrder) => {
+    unmarkOrderAsDeleted(newOrder.id, newOrder.folio);
     setOrders(prev => {
       const updated = [newOrder, ...prev.filter(o => o.id !== newOrder.id)];
       saveOrders(updated);
@@ -1130,13 +1121,34 @@ export default function App() {
     const modo = (params.get('modo') || '').toLowerCase();
     const hash = (window.location.hash || '').toLowerCase();
     const pathname = (window.location.pathname || '').toLowerCase().replace(/\/+$/, '');
-    return (
+    const explicitAutocobro =
       vista === 'autocobro' ||
       modo === 'autocobro' ||
       params.get('autocobro') === '1' ||
       hash === '#autocobro' ||
-      pathname === '/autocobro'
-    );
+      pathname === '/autocobro';
+
+    if (explicitAutocobro) {
+      try {
+        localStorage.setItem('santafe_pwa_autocobro_mode', 'true');
+      } catch {}
+      return true;
+    }
+
+    const isInstalledPwa =
+      window.matchMedia?.('(display-mode: standalone)').matches ||
+      window.matchMedia?.('(display-mode: fullscreen)').matches ||
+      (window.navigator as unknown as { standalone?: boolean }).standalone === true;
+
+    if (isInstalledPwa && !vista && !modo && !params.has('salir_socios')) {
+      try {
+        if (localStorage.getItem('santafe_pwa_autocobro_mode') === 'true') {
+          return true;
+        }
+      } catch {}
+    }
+
+    return false;
   });
 
   const [autocobroLockedBranch] = useState<boolean>(() => {
@@ -1157,13 +1169,23 @@ export default function App() {
     const hash = (window.location.hash || '').toLowerCase();
     const pathname = (window.location.pathname || '').toLowerCase().replace(/\/+$/, '');
 
-    // Si abre ?vista=autocobro o ?vista=liquidacion, no entrar al candado de Socios
+    // Si abre ?vista=autocobro, ?vista=liquidacion o app instalada de Autocobro, no entrar al candado de Socios
+    const isInstalledPwa =
+      window.matchMedia?.('(display-mode: standalone)').matches ||
+      window.matchMedia?.('(display-mode: fullscreen)').matches ||
+      (window.navigator as unknown as { standalone?: boolean }).standalone === true;
+    let isAutocobroPwa = false;
+    try {
+      isAutocobroPwa = isInstalledPwa && localStorage.getItem('santafe_pwa_autocobro_mode') === 'true';
+    } catch {}
+
     if (
       vista === 'autocobro' ||
       modo === 'autocobro' ||
       params.get('autocobro') === '1' ||
       hash === '#autocobro' ||
       pathname === '/autocobro' ||
+      isAutocobroPwa ||
       vista === 'liquidacion' ||
       vista === 'liquidaciones' ||
       modo === 'liquidacion' ||
@@ -1270,50 +1292,65 @@ export default function App() {
     setIsStandaloneSociosMode(false);
   };
 
+  const lazyFallback = (
+    <div className="flex items-center justify-center py-16 text-slate-500 font-bold text-sm">
+      Cargando módulo...
+    </div>
+  );
+
   if (isStandaloneAutocobroMode) {
     return (
-      <SelfCheckoutKiosk
-        branch={activeBranch}
-        onChangeBranch={(b) => {
-          setActiveBranch(b);
-          safeSetItem('santafe_active_branch', b);
-        }}
-        tickets={tickets}
-        onSaveTicket={handleSaveTicket}
-        standalone
-        lockedBranch={autocobroLockedBranch}
-      />
+      <>
+        <Suspense fallback={lazyFallback}>
+          <SelfCheckoutKiosk
+            branch={activeBranch}
+            onChangeBranch={(b) => {
+              setActiveBranch(b);
+              safeSetItem('santafe_active_branch', b);
+            }}
+            tickets={tickets}
+            onSaveTicket={handleSaveTicket}
+            standalone
+            lockedBranch={autocobroLockedBranch}
+          />
+        </Suspense>
+        <OfflineIndicator />
+      </>
     );
   }
 
   if (isStandaloneLiquidationMode) {
     return (
-      <SociosPortal
-        tickets={tickets}
-        orders={orders}
-        vipOrders={vipOrders}
-        driverCustomers={driverCustomers}
-        onRefresh={handleManualSync}
-        isRefreshing={isSyncing}
-        standalone
-        initialView="liquidacion"
-        onExitStandaloneAdmin={handleExitStandaloneAdmin}
-      />
+      <Suspense fallback={lazyFallback}>
+        <SociosPortal
+          tickets={tickets}
+          orders={orders}
+          vipOrders={vipOrders}
+          driverCustomers={driverCustomers}
+          onRefresh={handleManualSync}
+          isRefreshing={isSyncing}
+          standalone
+          initialView="liquidacion"
+          onExitStandaloneAdmin={handleExitStandaloneAdmin}
+        />
+      </Suspense>
     );
   }
 
   if (isStandaloneSociosMode) {
     return (
-      <SociosPortal
-        tickets={tickets}
-        orders={orders}
-        vipOrders={vipOrders}
-        driverCustomers={driverCustomers}
-        onRefresh={handleManualSync}
-        isRefreshing={isSyncing}
-        standalone
-        onExitStandaloneAdmin={handleExitStandaloneAdmin}
-      />
+      <Suspense fallback={lazyFallback}>
+        <SociosPortal
+          tickets={tickets}
+          orders={orders}
+          vipOrders={vipOrders}
+          driverCustomers={driverCustomers}
+          onRefresh={handleManualSync}
+          isRefreshing={isSyncing}
+          standalone
+          onExitStandaloneAdmin={handleExitStandaloneAdmin}
+        />
+      </Suspense>
     );
   }
 
@@ -1358,6 +1395,7 @@ export default function App() {
           />
         )}
 
+        <Suspense fallback={lazyFallback}>
         {activeTab === 'autocobro' && (
           <SelfCheckoutKiosk
             branch={activeBranch}
@@ -1396,6 +1434,7 @@ export default function App() {
             onSaveOrder={handleSaveOrder}
             onUpdateOrder={handleUpdateOrder}
             onDeleteOrder={handleDeleteOrder}
+            onSaveTicket={handleSaveTicket}
           />
         )}
 
@@ -1492,6 +1531,7 @@ export default function App() {
             />
           </div>
         )}
+        </Suspense>
       </main>
 
       {/* Footer in Natural Tones theme (oculto en Autocobro para mantener vista única sin scroll) */}
@@ -1556,6 +1596,7 @@ export default function App() {
           </button>
         </div>
       )}
+      <OfflineIndicator />
     </div>
   );
 }

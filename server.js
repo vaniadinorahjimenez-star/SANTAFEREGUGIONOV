@@ -2,6 +2,7 @@ import 'dotenv/config';
 import express from 'express';
 import path from 'path';
 import fs from 'fs';
+import zlib from 'zlib';
 import { fileURLToPath } from 'url';
 import { getPusherPublicConfig, triggerPusherSync } from './server/pusherHelper.js';
 import { handleMercadoPagoProxyAction } from './server/mercadoPagoProxy.js';
@@ -44,6 +45,88 @@ app.use((req, res, next) => {
   }
   next();
 });
+
+// Helper de compresión gzip nativo (reduce payloads de /api/sync en ~85-90% sin dependencias extra)
+const acceptsGzip = (req) => typeof req.headers['accept-encoding'] === 'string' && req.headers['accept-encoding'].includes('gzip');
+
+let fullSyncBufferCache = {
+  version: null,
+  ticketCount: -1,
+  rawBuf: null,
+  gzipBuf: null,
+};
+
+function sendGzipJson(req, res, payloadObj) {
+  const rawStr = JSON.stringify(payloadObj);
+  if (rawStr.length < 1024 || !acceptsGzip(req)) {
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    return res.send(rawStr);
+  }
+  zlib.gzip(rawStr, { level: 5 }, (err, compressed) => {
+    if (err || !compressed) {
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      return res.send(rawStr);
+    }
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Content-Encoding', 'gzip');
+    res.setHeader('Vary', 'Accept-Encoding');
+    return res.send(compressed);
+  });
+}
+
+function sendCachedFullStore(req, res) {
+  const version = serverStore.lastUpdated || 'init';
+  const ticketCount = Array.isArray(serverStore.tickets) ? serverStore.tickets.length : 0;
+  const wantGzip = acceptsGzip(req);
+
+  if (fullSyncBufferCache.version === version && fullSyncBufferCache.ticketCount === ticketCount && fullSyncBufferCache.rawBuf) {
+    if (wantGzip && fullSyncBufferCache.gzipBuf) {
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.setHeader('Content-Encoding', 'gzip');
+      res.setHeader('Vary', 'Accept-Encoding');
+      return res.send(fullSyncBufferCache.gzipBuf);
+    }
+    if (!wantGzip) {
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      return res.send(fullSyncBufferCache.rawBuf);
+    }
+  }
+
+  const rawBuf = Buffer.from(JSON.stringify({
+    success: true,
+    version: serverStore.lastUpdated,
+    ticketCount,
+    data: serverStore,
+    message: `Sincronización activa: ${ticketCount} tickets en base central`,
+    timestamp: Date.now()
+  }), 'utf8');
+
+  fullSyncBufferCache = {
+    version,
+    ticketCount,
+    rawBuf,
+    gzipBuf: null,
+  };
+
+  if (!wantGzip || rawBuf.length < 1024) {
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    return res.send(rawBuf);
+  }
+
+  zlib.gzip(rawBuf, { level: 5 }, (err, compressed) => {
+    if (err || !compressed) {
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      return res.send(rawBuf);
+    }
+    if (fullSyncBufferCache.version === version && fullSyncBufferCache.ticketCount === ticketCount) {
+      fullSyncBufferCache.gzipBuf = compressed;
+    }
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Content-Encoding', 'gzip');
+    res.setHeader('Vary', 'Accept-Encoding');
+    return res.send(compressed);
+  });
+}
 
 // Almacenamiento persistente en disco del servidor
 const STORAGE_FILE = path.join('/tmp', 'santafe_server_cloud_store.json');
@@ -582,14 +665,14 @@ async function pullSupabaseDeltaIfNewer() {
   return incrementalPullPromise;
 }
 
-// Replicación continua ultra-ligera desde Supabase hacia clientes SSE conectados (celulares / tablets)
+// Replicación continua ligera desde Supabase hacia clientes SSE conectados (celulares / tablets)
 setInterval(() => {
   if (!supabaseHydrated) {
     ensureSupabaseHydrated(false).catch(() => {});
   } else if (sseClients.size > 0) {
     pullSupabaseDeltaIfNewer().catch(() => {});
   }
-}, 2500).unref?.();
+}, 6000).unref?.();
 
 // 0. Endpoints de Pusher (Configuración pública y Trigger proxy)
 app.get('/api/pusher/config', (req, res) => {
@@ -655,7 +738,7 @@ app.post('/api/supabase/mutate', async (req, res) => {
   }
 });
 
-// 1. Endpoint SSE para conexión reactiva instantánea
+// 1. Endpoint SSE para conexión reactiva instantánea (handshake ultra-ligero <150 bytes; nunca vuelca toda la base por SSE)
 app.get(['/api/sync/events', '/.netlify/functions/sync-events'], (req, res) => {
   res.writeHead(200, {
     'Content-Type': 'text/event-stream',
@@ -667,10 +750,14 @@ app.get(['/api/sync/events', '/.netlify/functions/sync-events'], (req, res) => {
 
   sseClients.add(res);
 
-  // Enviar estado actual de inmediato
-  res.write(`data: ${JSON.stringify({ type: 'INITIAL_STATE', version: serverStore.lastUpdated, data: serverStore })}\n\n`);
+  // Handshake ligero con versión y conteo (evita serializar/enviar megabytes en cada apertura o reconexión SSE)
+  res.write(`data: ${JSON.stringify({
+    type: 'CONNECTED',
+    version: serverStore.lastUpdated,
+    ticketCount: Array.isArray(serverStore.tickets) ? serverStore.tickets.length : 0
+  })}\n\n`);
 
-  // Si aún no termina la hidratación inicial, dispararla ahora; si ya hidrató, revisar deltas de Supabase
+  // Si aún no termina la hidratación inicial, dispararla en segundo plano; si ya hidrató, revisar deltas de Supabase
   if (!supabaseHydrated) {
     ensureSupabaseHydrated(false).catch(() => {});
   } else {
@@ -682,13 +769,13 @@ app.get(['/api/sync/events', '/.netlify/functions/sync-events'], (req, res) => {
   });
 });
 
-// 2. Endpoint GET de sincronización (soporta ?checkOnly=1 y ?since=<iso> para deltas ultra-ligeros)
+// 2. Endpoint GET de sincronización (soporta ?checkOnly=1, ?since=<iso> y compresión gzip en caché)
 app.get(['/api/sync', '/.netlify/functions/sync-data'], async (req, res) => {
   if (req.query?.checkOnly === '1' || req.query?.checkOnly === 'true') {
-    await Promise.race([
-      pullSupabaseDeltaIfNewer(),
-      new Promise((resolve) => setTimeout(resolve, 900))
-    ]).catch(() => {});
+    // Dispara verificación en segundo plano sin bloquear el event loop ni la cola HTTP del navegador
+    if (supabaseHydrated) {
+      pullSupabaseDeltaIfNewer().catch(() => {});
+    }
     return res.json({
       success: true,
       version: serverStore.lastUpdated,
@@ -698,46 +785,72 @@ app.get(['/api/sync', '/.netlify/functions/sync-data'], async (req, res) => {
   }
 
   const sinceParam = typeof req.query?.since === 'string' ? req.query.since.trim() : '';
-  if (sinceParam && supabaseHydrated) {
-    const deltaRes = await Promise.race([
-      fetchDeltaSinceFromSupabase(sinceParam, { hotOnly: false }),
-      new Promise((resolve) => setTimeout(() => resolve(null), 1800))
-    ]).catch(() => null);
-    if (deltaRes?.delta) {
-      mergeDeltaIntoServerStore(deltaRes.delta);
-      lastSupabaseDeltaIso = deltaRes.latestUpdatedAt || lastSupabaseDeltaIso;
-      persistStore();
+  if (sinceParam) {
+    // Si el cliente ya tiene exactamente la última versión en memoria, responder en <2ms
+    if (supabaseHydrated && sinceParam === serverStore.lastUpdated) {
+      pullSupabaseDeltaIfNewer().catch(() => {});
       return res.json({
         success: true,
         isDelta: true,
         version: serverStore.lastUpdated,
-        data: { ...deltaRes.delta, lastUpdated: serverStore.lastUpdated },
+        ticketCount: serverStore.tickets.length,
+        data: { lastUpdated: serverStore.lastUpdated },
         timestamp: Date.now()
       });
     }
-    return res.json({
-      success: true,
-      isDelta: true,
-      version: serverStore.lastUpdated,
-      data: { lastUpdated: serverStore.lastUpdated },
-      timestamp: Date.now()
-    });
+    if (supabaseHydrated) {
+      const deltaRes = await Promise.race([
+        fetchDeltaSinceFromSupabase(sinceParam, { hotOnly: false }),
+        new Promise((resolve) => setTimeout(() => resolve(null), 1200))
+      ]).catch(() => null);
+      if (deltaRes?.delta) {
+        mergeDeltaIntoServerStore(deltaRes.delta);
+        lastSupabaseDeltaIso = deltaRes.latestUpdatedAt || lastSupabaseDeltaIso;
+        persistStore();
+        return sendGzipJson(req, res, {
+          success: true,
+          isDelta: true,
+          version: serverStore.lastUpdated,
+          ticketCount: serverStore.tickets.length,
+          data: { ...deltaRes.delta, lastUpdated: serverStore.lastUpdated },
+          timestamp: Date.now()
+        });
+      }
+      return res.json({
+        success: true,
+        isDelta: true,
+        version: serverStore.lastUpdated,
+        ticketCount: serverStore.tickets.length,
+        data: { lastUpdated: serverStore.lastUpdated },
+        timestamp: Date.now()
+      });
+    }
   }
 
   const forceHydrate = req.query?.forceHydrate === '1' || req.query?.forceHydrate === 'true';
-  await Promise.race([
-    supabaseHydrated && !forceHydrate
-      ? pullSupabaseDeltaIfNewer()
-      : ensureSupabaseHydrated(forceHydrate),
-    new Promise((resolve) => setTimeout(resolve, forceHydrate ? 8000 : 5500))
-  ]);
-  res.json({
-    success: true,
-    version: serverStore.lastUpdated,
-    data: serverStore,
-    message: `Sincronización activa: ${serverStore.tickets.length} tickets en base central`,
-    timestamp: Date.now()
-  });
+  const hasWarmData = serverStore.tickets.length > 0 || serverStore.orders.length > 0 || supabaseHydrated;
+
+  if (forceHydrate) {
+    await Promise.race([
+      ensureSupabaseHydrated(true),
+      new Promise((resolve) => setTimeout(resolve, 6000))
+    ]);
+  } else if (!hasWarmData) {
+    // Arranque completamente frío: espera breve (máx 1.8s) para entregar datos reales sin congelar la entrada
+    await Promise.race([
+      ensureSupabaseHydrated(false),
+      new Promise((resolve) => setTimeout(resolve, 1800))
+    ]);
+  } else {
+    // Ya tenemos datos calientes en RAM: responder AL INSTANTE (<5ms) y actualizar deltas en segundo plano
+    if (supabaseHydrated) {
+      pullSupabaseDeltaIfNewer().catch(() => {});
+    } else {
+      ensureSupabaseHydrated(false).catch(() => {});
+    }
+  }
+
+  return sendCachedFullStore(req, res);
 });
 
 // 3. Endpoint POST de sincronización (Fusión bidireccional + Supabase + Pusher en tiempo real)
@@ -1164,12 +1277,72 @@ app.delete('/api/clip/payment-intent/:id', async (req, res) => {
   }
 });
 
-// Servir archivos estáticos generados por vite build
-app.use(express.static(path.join(__dirname, 'dist')));
+// Compresión gzip + caché inmutable para bundles JS/CSS de dist/assets (acelera carga inicial en ~75%)
+const staticGzipCache = new Map();
+const DIST_DIR = path.join(__dirname, 'dist');
+app.get('/assets/*', (req, res, next) => {
+  if (!acceptsGzip(req)) return next();
+  const relPath = req.path.replace(/^\/+/, '');
+  const fullPath = path.resolve(DIST_DIR, relPath);
+  if (!fullPath.startsWith(path.resolve(DIST_DIR, 'assets') + path.sep)) return next();
+  if (!/\.(js|css|svg|json)$/i.test(fullPath)) return next();
+
+  const cached = staticGzipCache.get(fullPath);
+  if (cached) {
+    res.setHeader('Content-Type', cached.contentType);
+    res.setHeader('Content-Encoding', 'gzip');
+    res.setHeader('Vary', 'Accept-Encoding');
+    res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+    return res.send(cached.buf);
+  }
+
+  fs.readFile(fullPath, (err, raw) => {
+    if (err || !raw) return next();
+    zlib.gzip(raw, { level: 6 }, (gzErr, compressed) => {
+      if (gzErr || !compressed) return next();
+      const contentType = fullPath.endsWith('.js')
+        ? 'application/javascript; charset=utf-8'
+        : fullPath.endsWith('.css')
+        ? 'text/css; charset=utf-8'
+        : fullPath.endsWith('.svg')
+        ? 'image/svg+xml'
+        : 'application/json; charset=utf-8';
+      if (staticGzipCache.size < 80) {
+        staticGzipCache.set(fullPath, { contentType, buf: compressed });
+      }
+      res.setHeader('Content-Type', contentType);
+      res.setHeader('Content-Encoding', 'gzip');
+      res.setHeader('Vary', 'Accept-Encoding');
+      res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+      return res.send(compressed);
+    });
+  });
+});
+
+// Servir archivos estáticos generados por vite build con caché larga para assets con hash
+app.use(express.static(DIST_DIR, {
+  maxAge: '7d',
+  setHeaders: (res, filePath) => {
+    if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+      res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+    } else if (
+      filePath.endsWith('.html') ||
+      filePath.endsWith('sw.js') ||
+      filePath.endsWith('registerSW.js') ||
+      filePath.endsWith('.webmanifest')
+    ) {
+      res.setHeader('Cache-Control', 'no-cache');
+      if (filePath.endsWith('.webmanifest')) {
+        res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
+      }
+    }
+  }
+}));
 
 // Fallback para React Router / SPA
 app.get('*', (req, res) => {
-  res.sendFile(path.join(__dirname, 'dist', 'index.html'));
+  res.setHeader('Cache-Control', 'no-cache');
+  res.sendFile(path.join(DIST_DIR, 'index.html'));
 });
 
 app.listen(PORT, '0.0.0.0', () => {

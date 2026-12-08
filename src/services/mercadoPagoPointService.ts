@@ -4,6 +4,7 @@
  */
 
 import { BranchId } from '../types';
+import { setPaymentTrafficPriority } from './cloudSyncService';
 
 export interface MercadoPagoConfig {
   publicKey: string;
@@ -338,7 +339,7 @@ async function fetchWithClientTimeout(url: string, init: RequestInit, timeoutMs:
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    return await fetch(url, { ...init, signal: controller.signal });
+    return await fetch(url, { ...init, priority: 'high', signal: controller.signal } as RequestInit);
   } finally {
     clearTimeout(timer);
   }
@@ -385,6 +386,7 @@ export async function createPointPaymentIntent(
   }
 
   const runCreate = async (): Promise<{ success: boolean; intentId?: string; serverCreatedAt?: number; errorCode?: string; failureKind?: PointFailureKind; message?: string; raw?: any }> => {
+    setPaymentTrafficPriority(true);
     const previousIntentId = getLastPointIntentId(branch);
     const sendIntent = async (targetDev: string, prevId?: string) => {
       const res = await fetchWithClientTimeout('/.netlify/functions/mercadopago-point', {
@@ -399,7 +401,7 @@ export async function createPointPaymentIntent(
           access_token: config.accessToken,
           print_on_terminal: config.autoPrintReceipt === true
         })
-      }, 12000);
+      }, 9500);
       const data = await res.json().catch(() => ({}));
       return { res, data };
     };
@@ -454,6 +456,8 @@ export async function createPointPaymentIntent(
           ? 'La terminal tardó demasiado en responder. Verifica su Wi-Fi y reintenta.'
           : (e.message || 'Error de red al comunicar con la terminal')
       };
+    } finally {
+      setPaymentTrafficPriority(false);
     }
   };
 
@@ -494,7 +498,7 @@ export async function checkPointPaymentIntent(
         deep_check: opts.deepCheck === true,
         access_token: config.accessToken
       })
-    }, 7500);
+    }, 6000);
 
     const data = await res.json().catch(() => ({}));
 
@@ -651,8 +655,9 @@ export async function cancelPointPaymentIntent(overrideDeviceId?: string, branch
 
   if (!deviceId) return { success: false, message: 'Sin terminal seleccionada' };
 
+  setPaymentTrafficPriority(true);
   try {
-    const res = await fetch('/.netlify/functions/mercadopago-point', {
+    const res = await fetchWithClientTimeout('/.netlify/functions/mercadopago-point', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -661,7 +666,7 @@ export async function cancelPointPaymentIntent(overrideDeviceId?: string, branch
         intent_id: resolvedIntentId || undefined,
         access_token: config.accessToken
       })
-    });
+    }, 5500);
     const data = await res.json().catch(() => ({}));
     if (res.ok || data.status === 'CANCELLED' || data.status === 'NO_ACTIVE_INTENT') {
       setLastPointIntentId(branch, '');
@@ -669,6 +674,8 @@ export async function cancelPointPaymentIntent(overrideDeviceId?: string, branch
     return { success: res.ok, message: data.message };
   } catch (e: any) {
     return { success: false, message: e.message };
+  } finally {
+    setPaymentTrafficPriority(false);
   }
 }
 

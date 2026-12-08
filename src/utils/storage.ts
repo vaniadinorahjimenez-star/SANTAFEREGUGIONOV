@@ -975,6 +975,20 @@ export function markOrderAsDeleted(orderId: string, folio?: string): void {
   addDeletedToSet(DELETED_ORDERS_KEY, [orderId, folio]);
 }
 
+export function unmarkOrderAsDeleted(orderId?: string, folio?: string): void {
+  try {
+    const set = getDeletedSet(DELETED_ORDERS_KEY);
+    let changed = false;
+    if (orderId && set.delete(orderId)) changed = true;
+    if (folio && set.delete(folio)) changed = true;
+    if (changed) {
+      safeSetItem(DELETED_ORDERS_KEY, JSON.stringify(Array.from(set)));
+    }
+  } catch {
+    // ignore
+  }
+}
+
 export function getDeletedTicketIds(): Set<string> {
   return getDeletedSet(DELETED_TICKETS_KEY);
 }
