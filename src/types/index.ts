@@ -309,6 +309,8 @@ export interface SupplierBankInfo {
   accountNumber: string; // Número de cuenta
   clabe: string; // CLABE interbancaria
   updatedAt?: string;
+  customTemplate?: RecurringExpenseTemplate; // Respaldo sincronizado de proveedor/gasto adicional recurrente
+  customTemplateDeleted?: boolean; // Marca si el usuario eliminó explícitamente este proveedor adicional
 }
 
 export interface SupplierBill {
@@ -400,6 +402,7 @@ export interface VipCustomer {
   requiresInvoice: boolean; // ¿El cliente solicitó o requiere factura?
   notes?: string;
   createdAt: string;
+  updatedAt?: string; // Fecha de última modificación (fija el último precio guardado)
 }
 
 export interface VipOrderItem {

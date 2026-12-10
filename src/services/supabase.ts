@@ -1697,7 +1697,7 @@ export function subscribeToSupabaseSupplierBankProfiles(onUpdate: (profiles: Sup
 }
 
 export async function saveVipCustomerToSupabase(customer: VipCustomer): Promise<boolean> {
-  return upsertViaSupabase('vipCustomers', { ...customer, updatedAt: new Date().toISOString() });
+  return upsertViaSupabase('vipCustomers', { ...customer, updatedAt: customer.updatedAt || new Date().toISOString() });
 }
 
 export async function deleteVipCustomerFromSupabase(id: string): Promise<boolean> {

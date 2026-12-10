@@ -13,6 +13,9 @@ import {
   DEFAULT_EXPENSE_TEMPLATES, 
   loadExpenseTemplates,
   saveExpenseTemplates,
+  getDeletedExpenseTemplateKeys,
+  markExpenseTemplateAsDeleted,
+  unmarkExpenseTemplateAsDeleted,
   loadSupplierBankProfiles,
   saveSupplierBankProfiles,
   mergeSupplierBankProfiles,
@@ -217,9 +220,54 @@ export const ExpensesManager: React.FC<ExpensesManagerProps> = ({
       .replace(/[^a-z0-9]+/g, '_')
       .replace(/^_+|_+$/g, '');
 
+  const isPdfMedia = (url?: string, fileName?: string): boolean => {
+    const cleanUrl = (url || '').toLowerCase();
+    const cleanName = (fileName || '').toLowerCase();
+    return (
+      cleanUrl.startsWith('data:application/pdf') ||
+      cleanUrl.includes('.pdf?') ||
+      cleanUrl.endsWith('.pdf') ||
+      cleanName.endsWith('.pdf')
+    );
+  };
+
   const buildBankProfileId = (branch: 'refugio' | 'zakia', templateId?: string, supplierName?: string): string => {
     const suffix = templateId || normalizeSupplierKey(supplierName || 'proveedor');
     return `${branch}_${suffix}`;
+  };
+
+  // Sincronizar proveedor/gasto adicional en el perfil de proveedores para que permanezca en todas las semanas y dispositivos
+  const syncCustomTemplateProfile = (
+    branch: 'refugio' | 'zakia',
+    tmpl: RecurringExpenseTemplate,
+    deleted: boolean = false
+  ) => {
+    const profileId = buildBankProfileId(branch, tmpl.id, tmpl.concept);
+    const existing = bankProfiles.find(
+      p =>
+        p.id === profileId ||
+        ((p.branch || 'refugio') === branch &&
+          ((p.templateId && p.templateId === tmpl.id) ||
+            normalizeSupplierKey(p.supplierName) === normalizeSupplierKey(tmpl.concept)))
+    );
+    const nextProfile: SupplierBankInfo = {
+      id: existing?.id || profileId,
+      branch,
+      templateId: tmpl.id,
+      supplierName: tmpl.concept,
+      beneficiaryName: existing?.beneficiaryName || '',
+      bankName: existing?.bankName || '',
+      accountNumber: existing?.accountNumber || '',
+      clabe: existing?.clabe || '',
+      updatedAt: new Date().toISOString(),
+      customTemplate: deleted ? undefined : { ...tmpl, isCustom: true, branch },
+      customTemplateDeleted: deleted
+    };
+    const mergedProfiles = mergeSupplierBankProfiles(bankProfiles, [nextProfile]);
+    setBankProfiles(mergedProfiles);
+    saveSupplierBankProfiles(mergedProfiles, true);
+    saveSupplierBankProfileToFirestore(nextProfile).catch(() => {});
+    syncWithCloud({ supplierBankProfiles: [nextProfile] }).catch(() => {});
   };
 
   const getSavedBankInfo = (
@@ -465,10 +513,184 @@ export const ExpensesManager: React.FC<ExpensesManagerProps> = ({
     showNotice(`📊 Excel general del mes descargado: ${result.fileName}`);
   };
 
+  // Rehidratar automáticamente proveedores adicionales registrados en semanas anteriores o en otros dispositivos
+  useEffect(() => {
+    const branchBase = loadExpenseTemplates(activeBranch);
+    const deletedKeys = getDeletedExpenseTemplateKeys(activeBranch);
+
+    // También respetar eliminaciones sincronizadas en la nube
+    const cloudDeletedKeys = new Set<string>(deletedKeys);
+    for (const p of bankProfiles) {
+      if ((p.branch || 'refugio') !== activeBranch) continue;
+      if (p.customTemplateDeleted) {
+        if (p.templateId) cloudDeletedKeys.add(p.templateId);
+        const norm = normalizeSupplierKey(p.supplierName);
+        if (norm) cloudDeletedKeys.add(norm);
+      }
+    }
+
+    const filteredBase = branchBase.filter(t => {
+      if (!t.isCustom) return true;
+      const norm = normalizeSupplierKey(t.concept);
+      return !cloudDeletedKeys.has(t.id) && !cloudDeletedKeys.has(norm);
+    });
+
+    const byId = new Map<string, RecurringExpenseTemplate>();
+    const byNormName = new Map<string, RecurringExpenseTemplate>();
+    for (const t of filteredBase) {
+      byId.set(t.id, t);
+      const norm = normalizeSupplierKey(t.concept);
+      if (norm) byNormName.set(norm, t);
+    }
+
+    const addedTemplates: RecurringExpenseTemplate[] = [];
+
+    // 1) Proveedores adicionales sincronizados desde perfiles de nube
+    for (const p of bankProfiles) {
+      if ((p.branch || 'refugio') !== activeBranch) continue;
+      if (!p.customTemplate || p.customTemplateDeleted) continue;
+      const ct = p.customTemplate;
+      const norm = normalizeSupplierKey(ct.concept || p.supplierName);
+      if (!norm || cloudDeletedKeys.has(ct.id) || cloudDeletedKeys.has(norm)) continue;
+      if (byId.has(ct.id) || byNormName.has(norm)) continue;
+      const normalizedTmpl: RecurringExpenseTemplate = {
+        ...ct,
+        isCustom: true,
+        branch: activeBranch,
+        frequency: ct.frequency || (ct.category === 'renta' ? 'mensual' : 'semanal')
+      };
+      byId.set(normalizedTmpl.id, normalizedTmpl);
+      byNormName.set(norm, normalizedTmpl);
+      addedTemplates.push(normalizedTmpl);
+    }
+
+    // 2) Proveedores registrados en facturas/cuentas de semanas anteriores que aún no estaban en la lista fija
+    const branchBillsSorted = [...supplierBills]
+      .filter(b => (b.branch || 'refugio') === activeBranch && b.supplierName?.trim())
+      .sort((a, b) => (b.dueDate || b.updatedAt || b.createdAt || '').localeCompare(a.dueDate || a.updatedAt || a.createdAt || ''));
+
+    const categoryLabelsMap: Record<ExpenseCategory, string> = {
+      nomina: 'Mano de Obra y Cargas',
+      materia_prima: 'Materia Prima e Insumos',
+      renta: 'Instalaciones y Servicios',
+      servicios: 'Instalaciones y Servicios',
+      reparto_gasolina: 'Operación y Mantenimiento',
+      mantenimiento: 'Operación y Mantenimiento',
+      impuestos_fiscal: 'Administración y Fiscal',
+      otros: 'Operación y Mantenimiento'
+    };
+
+    for (const bill of branchBillsSorted) {
+      const norm = normalizeSupplierKey(bill.supplierName);
+      if (!norm) continue;
+      const tid = bill.templateId || `custom_exp_${activeBranch}_${norm}`;
+      if (cloudDeletedKeys.has(tid) || cloudDeletedKeys.has(norm)) continue;
+      if (byId.has(tid) || byNormName.has(norm)) continue;
+
+      const freq: 'semanal' | 'mensual' = bill.paymentFrequency || (bill.category === 'renta' ? 'mensual' : 'semanal');
+      const amt = Number(bill.amount) || 0;
+      const weeklyAmt = freq === 'mensual' ? Math.round(amt / 4.34286) : amt;
+      const monthlyAmt = freq === 'mensual' ? amt : Math.round(amt * 4.34286);
+
+      const reconstructed: RecurringExpenseTemplate = {
+        id: tid,
+        orderNumber: filteredBase.length + addedTemplates.length + 1,
+        concept: bill.supplierName.trim(),
+        category: bill.category || 'materia_prima',
+        categoryLabel: bill.categoryLabel || categoryLabelsMap[bill.category] || 'Operación y Mantenimiento',
+        weeklyAmount: weeklyAmt,
+        monthlyAmount: monthlyAmt,
+        percent: 0,
+        recipient: bill.supplierName.trim(),
+        description: 'Proveedor guardado automáticamente de semanas anteriores',
+        isCustom: true,
+        frequency: freq,
+        branch: activeBranch
+      };
+      byId.set(reconstructed.id, reconstructed);
+      byNormName.set(norm, reconstructed);
+      addedTemplates.push(reconstructed);
+    }
+
+    const mergedRaw = [...filteredBase, ...addedTemplates];
+    const totalW = mergedRaw.reduce((s, x) => s + (x.weeklyAmount || 0), 0);
+    const mergedFinal = mergedRaw.map((t, idx) => ({
+      ...t,
+      orderNumber: idx + 1,
+      percent: totalW > 0 ? Number((((t.weeklyAmount || 0) / totalW) * 100).toFixed(1)) : 0
+    }));
+
+    setTemplates(prev => {
+      const prevSig = prev.map(t => `${t.id}|${t.concept}|${t.weeklyAmount}|${t.monthlyAmount}|${t.frequency}`).join(';;');
+      const nextSig = mergedFinal.map(t => `${t.id}|${t.concept}|${t.weeklyAmount}|${t.monthlyAmount}|${t.frequency}`).join(';;');
+      if (prevSig === nextSig) return prev;
+      saveExpenseTemplates(mergedFinal, activeBranch);
+      return mergedFinal;
+    });
+  }, [activeBranch, supplierBills, bankProfiles]);
+
   // Cuentas asignadas al viernes seleccionado para la sucursal activa
   const fridayBills = useMemo(() => {
     return supplierBills.filter(b => b.dueDate === selectedFriday && ((b.branch || 'refugio') === activeBranch));
   }, [supplierBills, selectedFriday, activeBranch]);
+
+  // Cuentas del último viernes anterior con registros (para copiar proveedores programados con 1 clic si se desea)
+  const previousFridaySummary = useMemo(() => {
+    const earlierBills = supplierBills.filter(
+      b => (b.branch || 'refugio') === activeBranch && b.dueDate && b.dueDate < selectedFriday
+    );
+    if (earlierBills.length === 0) return { date: '', bills: [] as SupplierBill[], missingCount: 0 };
+    const latestPrevDate = earlierBills.reduce((max, b) => (b.dueDate > max ? b.dueDate : max), '');
+    const prevList = earlierBills.filter(b => b.dueDate === latestPrevDate);
+    const currentKeys = new Set(
+      fridayBills.map(b => b.templateId || normalizeSupplierKey(b.supplierName))
+    );
+    const missing = prevList.filter(b => !currentKeys.has(b.templateId || normalizeSupplierKey(b.supplierName)));
+    return { date: latestPrevDate, bills: prevList, missingCount: missing.length };
+  }, [supplierBills, activeBranch, selectedFriday, fridayBills]);
+
+  const handleCopyPreviousFridaySuppliers = () => {
+    if (previousFridaySummary.bills.length === 0) return;
+    const currentKeys = new Set(
+      fridayBills.map(b => b.templateId || normalizeSupplierKey(b.supplierName))
+    );
+    const toCopy = previousFridaySummary.bills.filter(
+      b => !currentKeys.has(b.templateId || normalizeSupplierKey(b.supplierName))
+    );
+    if (toCopy.length === 0) {
+      showNotice('✅ Todos los proveedores de la semana pasada ya están cargados en este viernes.');
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+    const today = getTodayString();
+    const createdBills: SupplierBill[] = toCopy.map((prevBill, idx) => {
+      const savedBank = getSavedBankInfo(activeBranch, prevBill.templateId, prevBill.supplierName, prevBill.bankInfo);
+      return {
+        id: `bill_${Date.now()}_${idx}_${Math.random().toString(36).substring(2, 6)}`,
+        supplierName: prevBill.supplierName,
+        category: prevBill.category,
+        categoryLabel: prevBill.categoryLabel,
+        templateId: prevBill.templateId,
+        orderNumber: prevBill.orderNumber,
+        receivedDate: today,
+        dueDate: selectedFriday,
+        amount: prevBill.amount,
+        status: 'pendiente',
+        paymentFrequency: prevBill.paymentFrequency || 'semanal',
+        branch: activeBranch,
+        notes: prevBill.notes,
+        bankInfo: savedBank,
+        createdAt: nowIso,
+        updatedAt: nowIso
+      };
+    });
+
+    createdBills.forEach(bill => onSaveSupplierBill(bill));
+    syncWithCloud({ supplierBills: createdBills }).catch(() => {});
+    playCashSound();
+    showNotice(`📋 Se trajeron ${createdBills.length} proveedor(es) del viernes ${previousFridaySummary.date} a ${selectedFriday}.`);
+  };
 
   // Contadores de cuentas pendientes por sucursal para este viernes
   const pendingBillsRefugioCount = useMemo(() => {
@@ -761,8 +983,10 @@ export const ExpensesManager: React.FC<ExpensesManagerProps> = ({
       percent: totalW > 0 ? Number(((t.weeklyAmount / totalW) * 100).toFixed(1)) : 0
     }));
 
+    unmarkExpenseTemplateAsDeleted(activeBranch, [newTemplate.id, normalizeSupplierKey(newTemplate.concept)]);
     setTemplates(withPct);
     saveExpenseTemplates(withPct, activeBranch);
+    syncCustomTemplateProfile(activeBranch, newTemplate, false);
 
     // Si seleccionó pasar directo al viernes a pago
     if (customPassToFriday && weeklyNum > 0) {
@@ -818,6 +1042,10 @@ export const ExpensesManager: React.FC<ExpensesManagerProps> = ({
         orderNumber: idx + 1,
         percent: totalW > 0 ? Number(((t.weeklyAmount / totalW) * 100).toFixed(1)) : 0
       }));
+      if (found) {
+        markExpenseTemplateAsDeleted(activeBranch, [found.id, normalizeSupplierKey(found.concept)]);
+        syncCustomTemplateProfile(activeBranch, found, true);
+      }
       setTemplates(withPct);
       saveExpenseTemplates(withPct, activeBranch);
       showNotice(`🗑️ Concepto «${found?.concept || ''}» eliminado.`);
@@ -995,14 +1223,28 @@ export const ExpensesManager: React.FC<ExpensesManagerProps> = ({
     const file = e.target.files?.[0];
     if (!file || !receiptModalTarget) return;
 
+    const isPdf = file.type === 'application/pdf' || /\.pdf$/i.test(file.name);
+    const isImage = file.type.startsWith('image/') || /\.(png|jpe?g|webp|gif|bmp|heic|heif)$/i.test(file.name);
+    if (!isPdf && !isImage) {
+      showNotice('⚠️ Solo se permiten archivos en formato PDF o Imagen (JPG, PNG, WEBP).');
+      if (receiptFileInputRef.current) receiptFileInputRef.current.value = '';
+      return;
+    }
+
+    if (isPdf && file.size > 3 * 1024 * 1024) {
+      showNotice('⚠️ El PDF supera el límite de 3 MB. Sube un comprobante PDF más ligero.');
+      if (receiptFileInputRef.current) receiptFileInputRef.current.value = '';
+      return;
+    }
+
     setIsProcessingMedia(true);
     try {
-      const base64 = file.type.startsWith('image/')
+      const base64 = isImage
         ? await compressReceiptImage(file)
         : await readFileAsDataUrl(file);
 
-      if (base64.length > 850000) {
-        showNotice('⚠️ El archivo es demasiado pesado. Sube una foto más ligera.');
+      if (isImage && base64.length > 850000) {
+        showNotice('⚠️ La imagen es demasiado pesada. Sube una foto más ligera.');
         setIsProcessingMedia(false);
         return;
       }
@@ -1012,6 +1254,13 @@ export const ExpensesManager: React.FC<ExpensesManagerProps> = ({
         folder: 'suppliers_receipts',
         fileName: file.name
       });
+
+      if (!uploadedReceipt.storedInBucket && base64.length > 1350000) {
+        showNotice('⚠️ El PDF es muy grande para respaldo local sin nube (máx. ~1 MB). Intenta con un PDF más ligero.');
+        setIsProcessingMedia(false);
+        return;
+      }
+
       const finalReceiptUrl = uploadedReceipt.url || base64;
 
       const nowIso = new Date().toISOString();
@@ -1054,13 +1303,14 @@ export const ExpensesManager: React.FC<ExpensesManagerProps> = ({
       syncWithCloud({ supplierBills: [updatedBill] }).catch(() => {});
       setReceiptModalTarget({ bill: updatedBill, template: receiptModalTarget.template });
       playCashSound();
+      const docTypeLabel = isPdf ? 'PDF de comprobante' : 'Comprobante';
       showNotice(
         uploadedReceipt.storedInBucket
-          ? `📷 Comprobante subido en tiempo real a la nube para «${updatedBill.supplierName}».`
-          : `📷 Comprobante guardado en bóveda y sincronizado para «${updatedBill.supplierName}».`
+          ? `📄 ${docTypeLabel} subido en tiempo real a la nube para «${updatedBill.supplierName}».`
+          : `📄 ${docTypeLabel} guardado en bóveda y sincronizado para «${updatedBill.supplierName}».`
       );
     } catch {
-      showNotice('⚠️ No se pudo procesar la foto del comprobante.');
+      showNotice('⚠️ No se pudo procesar el archivo del comprobante.');
     } finally {
       setIsProcessingMedia(false);
       if (receiptFileInputRef.current) receiptFileInputRef.current.value = '';
@@ -1083,7 +1333,7 @@ export const ExpensesManager: React.FC<ExpensesManagerProps> = ({
     syncWithCloud({ supplierBills: [updatedBill] }).catch(() => {});
     setReceiptModalTarget({ bill: updatedBill, template: receiptModalTarget.template });
     playBeep(450, 'sawtooth', 0.08);
-    showNotice(`🗑️ Foto de comprobante eliminada de «${updatedBill.supplierName}».`);
+    showNotice(`🗑️ Comprobante eliminado de «${updatedBill.supplierName}».`);
   };
 
   // =========================================================================
@@ -1586,14 +1836,41 @@ export const ExpensesManager: React.FC<ExpensesManagerProps> = ({
         </div>
 
         {/* Listado de Cuentas Pasadas a este Viernes (Columnas Compactas en la Misma Vista) */}
+        {previousFridaySummary.missingCount > 0 && fridayBills.length > 0 && (
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2 bg-amber-50/90 border border-amber-200 rounded-2xl px-3.5 py-2">
+            <span className="text-[11px] font-bold text-amber-900">
+              Hay <strong>{previousFridaySummary.missingCount}</strong> proveedor(es) del viernes anterior ({previousFridaySummary.date}) aún no programados en esta semana.
+            </span>
+            <button
+              type="button"
+              onClick={handleCopyPreviousFridaySuppliers}
+              className="inline-flex items-center gap-1.5 bg-amber-600 hover:bg-amber-700 text-white font-black text-[11px] px-3 py-1.5 rounded-xl shadow-xs active:scale-95 transition-all cursor-pointer"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>Traer faltantes de la semana pasada</span>
+            </button>
+          </div>
+        )}
         {fridayBills.length === 0 ? (
-          <div className="bg-slate-50/70 border border-dashed border-slate-200 rounded-2xl p-6 text-center">
+          <div className="bg-slate-50/70 border border-dashed border-slate-200 rounded-2xl p-6 text-center space-y-2.5">
             <p className="text-xs font-bold text-slate-600">
               No has pasado cuentas para este viernes aún ({selectedFriday}).
             </p>
-            <p className="text-[11px] text-slate-400 mt-1">
+            <p className="text-[11px] text-slate-400">
               Usa la barra de arriba o haz clic en <strong>«➕ Viernes»</strong> en cualquier fila de la lista de abajo para enviarlas aquí.
             </p>
+            {previousFridaySummary.missingCount > 0 && (
+              <div className="pt-1">
+                <button
+                  type="button"
+                  onClick={handleCopyPreviousFridaySuppliers}
+                  className="inline-flex items-center gap-1.5 bg-[#D95D39] hover:bg-[#b84524] text-white font-black text-xs px-4 py-2 rounded-xl shadow-sm active:scale-95 transition-all cursor-pointer"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  <span>Traer {previousFridaySummary.missingCount} proveedores de la semana pasada ({previousFridaySummary.date})</span>
+                </button>
+              </div>
+            )}
           </div>
         ) : (
           <div className="overflow-x-auto">
@@ -1675,34 +1952,46 @@ export const ExpensesManager: React.FC<ExpensesManagerProps> = ({
                         </button>
                       </td>
 
-                      {/* Columna: Foto de Comprobante */}
+                      {/* Columna: Comprobante de Pago (PDF o Imagen) */}
                       <td className="py-2 px-1.5 text-center whitespace-nowrap">
-                        <button
-                          type="button"
-                          onClick={() => handleOpenReceiptModal({ bill })}
-                          className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10px] font-black transition-all cursor-pointer border ${
-                            hasReceipt
-                              ? 'bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border-emerald-300'
-                              : 'bg-slate-50 hover:bg-slate-100 text-slate-600 border-dashed border-slate-300'
-                          }`}
-                          title={hasReceipt ? 'Ver o cambiar foto de comprobante' : 'Subir foto del comprobante de pago'}
-                        >
-                          {hasReceipt ? (
-                            <>
-                              <img
-                                src={bill.receiptImageUrl}
-                                alt="Comp."
-                                className="w-3.5 h-3.5 rounded object-cover border border-emerald-400"
-                              />
-                              <span>Ver Foto</span>
-                            </>
-                          ) : (
-                            <>
-                              <Camera className="w-3 h-3 shrink-0" />
-                              <span>Foto</span>
-                            </>
-                          )}
-                        </button>
+                        {(() => {
+                          const receiptIsPdf = isPdfMedia(bill.receiptImageUrl, bill.receiptFileName);
+                          return (
+                            <button
+                              type="button"
+                              onClick={() => handleOpenReceiptModal({ bill })}
+                              className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10px] font-black transition-all cursor-pointer border ${
+                                hasReceipt
+                                  ? 'bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border-emerald-300'
+                                  : 'bg-slate-50 hover:bg-slate-100 text-slate-600 border-dashed border-slate-300'
+                              }`}
+                              title={hasReceipt ? 'Ver o cambiar comprobante de pago (PDF o Imagen)' : 'Subir comprobante de pago (PDF o Imagen)'}
+                            >
+                              {hasReceipt ? (
+                                receiptIsPdf ? (
+                                  <>
+                                    <FileText className="w-3.5 h-3.5 text-rose-600 shrink-0" />
+                                    <span>Ver PDF</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <img
+                                      src={bill.receiptImageUrl}
+                                      alt="Comp."
+                                      className="w-3.5 h-3.5 rounded object-cover border border-emerald-400"
+                                    />
+                                    <span>Ver Foto</span>
+                                  </>
+                                )
+                              ) : (
+                                <>
+                                  <FileUp className="w-3 h-3 shrink-0" />
+                                  <span>PDF/Foto</span>
+                                </>
+                              )}
+                            </button>
+                          );
+                        })()}
                       </td>
 
                       {/* Columna: Factura */}
@@ -1986,34 +2275,46 @@ export const ExpensesManager: React.FC<ExpensesManagerProps> = ({
                       </button>
                     </td>
 
-                    {/* Columna 6: Comprobante (Foto) */}
+                    {/* Columna 6: Comprobante (PDF o Imagen) */}
                     <td className="py-2 px-1.5 text-center whitespace-nowrap">
-                      <button
-                        type="button"
-                        onClick={() => handleOpenReceiptModal({ bill: billForFriday, template: item })}
-                        className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10px] font-black transition-all cursor-pointer border ${
-                          hasReceipt
-                            ? 'bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border-emerald-300'
-                            : 'bg-white hover:bg-slate-50 text-slate-600 border-dashed border-slate-300'
-                        }`}
-                        title={hasReceipt ? 'Ver o cambiar foto de comprobante' : 'Cargar foto del comprobante'}
-                      >
-                        {hasReceipt ? (
-                          <>
-                            <img
-                              src={billForFriday?.receiptImageUrl}
-                              alt="Comp."
-                              className="w-3.5 h-3.5 rounded object-cover border border-emerald-400"
-                            />
-                            <span>Ver Foto</span>
-                          </>
-                        ) : (
-                          <>
-                            <Camera className="w-3 h-3 shrink-0" />
-                            <span>Foto</span>
-                          </>
-                        )}
-                      </button>
+                      {(() => {
+                        const receiptIsPdf = isPdfMedia(billForFriday?.receiptImageUrl, billForFriday?.receiptFileName);
+                        return (
+                          <button
+                            type="button"
+                            onClick={() => handleOpenReceiptModal({ bill: billForFriday, template: item })}
+                            className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10px] font-black transition-all cursor-pointer border ${
+                              hasReceipt
+                                ? 'bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border-emerald-300'
+                                : 'bg-white hover:bg-slate-50 text-slate-600 border-dashed border-slate-300'
+                            }`}
+                            title={hasReceipt ? 'Ver o cambiar comprobante de pago (PDF o Imagen)' : 'Cargar comprobante de pago (PDF o Imagen)'}
+                          >
+                            {hasReceipt ? (
+                              receiptIsPdf ? (
+                                <>
+                                  <FileText className="w-3.5 h-3.5 text-rose-600 shrink-0" />
+                                  <span>Ver PDF</span>
+                                </>
+                              ) : (
+                                <>
+                                  <img
+                                    src={billForFriday?.receiptImageUrl}
+                                    alt="Comp."
+                                    className="w-3.5 h-3.5 rounded object-cover border border-emerald-400"
+                                  />
+                                  <span>Ver Foto</span>
+                                </>
+                              )
+                            ) : (
+                              <>
+                                <FileUp className="w-3 h-3 shrink-0" />
+                                <span>PDF/Foto</span>
+                              </>
+                            )}
+                          </button>
+                        );
+                      })()}
                     </td>
 
                     {/* Columna 7: Factura */}
@@ -2086,7 +2387,7 @@ export const ExpensesManager: React.FC<ExpensesManagerProps> = ({
                   <div className="text-[9.5px] text-white/80">100.0%</div>
                 </td>
                 <td className="py-3 px-1.5 text-center text-slate-300 text-[10px]" colSpan={3}>
-                  {bankProfiles.filter(p => (p.branch || 'refugio') === activeBranch).length} bancos · {fridayBills.filter(b => Boolean(b.receiptImageUrl)).length} fotos · {fridayBills.filter(b => Boolean(b.invoiceFileUrl || b.invoiceFolio)).length} facturas
+                  {bankProfiles.filter(p => (p.branch || 'refugio') === activeBranch).length} bancos · {fridayBills.filter(b => Boolean(b.receiptImageUrl)).length} comprobantes · {fridayBills.filter(b => Boolean(b.invoiceFileUrl || b.invoiceFolio)).length} facturas
                 </td>
                 <td className="py-3 px-1.5 text-center text-slate-300 text-[10px] whitespace-nowrap">
                   {selectedFriday}
@@ -2814,10 +3115,10 @@ export const ExpensesManager: React.FC<ExpensesManagerProps> = ({
             <div className="flex items-center justify-between pb-3 border-b border-slate-100">
               <div className="flex items-center gap-2.5">
                 <div className="w-9 h-9 rounded-2xl bg-emerald-100 text-emerald-700 flex items-center justify-center">
-                  <Camera className="w-5 h-5" />
+                  <FileUp className="w-5 h-5" />
                 </div>
                 <div>
-                  <h3 className="font-black text-slate-900 text-sm">Comprobante de Pago (Foto)</h3>
+                  <h3 className="font-black text-slate-900 text-sm">Comprobante de Pago (PDF o Imagen)</h3>
                   <p className="text-[11px] font-bold text-emerald-700 truncate max-w-[280px]">
                     {receiptModalTarget.bill?.supplierName || receiptModalTarget.template?.concept} • Viernes {selectedFriday}
                   </p>
@@ -2836,52 +3137,84 @@ export const ExpensesManager: React.FC<ExpensesManagerProps> = ({
               <input
                 ref={receiptFileInputRef}
                 type="file"
-                accept="image/*"
+                accept="application/pdf,.pdf,image/*"
                 onChange={handleReceiptFileSelected}
                 className="hidden"
               />
 
               {receiptModalTarget.bill?.receiptImageUrl ? (
-                <div className="space-y-3">
-                  <div className="bg-slate-900 rounded-2xl p-2 flex items-center justify-center max-h-[55vh] overflow-auto">
-                    <img
-                      src={receiptModalTarget.bill.receiptImageUrl}
-                      alt="Comprobante de pago"
-                      className="max-h-[50vh] w-auto object-contain rounded-xl"
-                    />
-                  </div>
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600 bg-emerald-50 px-3 py-2 rounded-xl border border-emerald-200">
-                    <span className="font-bold truncate max-w-[220px]">
-                      📎 {receiptModalTarget.bill.receiptFileName || 'comprobante.jpg'}
-                    </span>
-                    <div className="flex items-center gap-2">
-                      <a
-                        href={receiptModalTarget.bill.receiptImageUrl}
-                        download={receiptModalTarget.bill.receiptFileName || `comprobante_${selectedFriday}.jpg`}
-                        className="inline-flex items-center gap-1 bg-emerald-600 hover:bg-emerald-700 text-white font-black px-2.5 py-1 rounded-lg text-[10px]"
-                      >
-                        <Download className="w-3 h-3" />
-                        <span>Descargar</span>
-                      </a>
-                      <button
-                        type="button"
-                        onClick={handleRemoveReceipt}
-                        className="inline-flex items-center gap-1 bg-rose-100 hover:bg-rose-200 text-rose-800 font-black px-2.5 py-1 rounded-lg text-[10px] cursor-pointer"
-                      >
-                        <Trash2 className="w-3 h-3" />
-                        <span>Eliminar</span>
-                      </button>
+                (() => {
+                  const receiptUrl = receiptModalTarget.bill.receiptImageUrl;
+                  const receiptName = receiptModalTarget.bill.receiptFileName;
+                  const receiptIsPdf = isPdfMedia(receiptUrl, receiptName);
+                  const defaultDownloadName = receiptName || `comprobante_${selectedFriday}.${receiptIsPdf ? 'pdf' : 'jpg'}`;
+                  return (
+                    <div className="space-y-3">
+                      {receiptIsPdf ? (
+                        <div className="bg-slate-900 rounded-2xl p-2 overflow-hidden">
+                          <iframe
+                            src={receiptUrl}
+                            title="Vista previa comprobante PDF"
+                            className="w-full h-[50vh] rounded-xl bg-white"
+                          />
+                        </div>
+                      ) : (
+                        <div className="bg-slate-900 rounded-2xl p-2 flex items-center justify-center max-h-[55vh] overflow-auto">
+                          <img
+                            src={receiptUrl}
+                            alt="Comprobante de pago"
+                            className="max-h-[50vh] w-auto object-contain rounded-xl"
+                          />
+                        </div>
+                      )}
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600 bg-emerald-50 px-3 py-2 rounded-xl border border-emerald-200">
+                        <span className="font-bold truncate max-w-[200px]">
+                          {receiptIsPdf ? '📄' : '📎'} {defaultDownloadName}
+                        </span>
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          {receiptIsPdf && (
+                            <a
+                              href={receiptUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 bg-slate-800 hover:bg-slate-900 text-white font-black px-2.5 py-1 rounded-lg text-[10px]"
+                            >
+                              <Eye className="w-3 h-3" />
+                              <span>Abrir PDF</span>
+                            </a>
+                          )}
+                          <a
+                            href={receiptUrl}
+                            download={defaultDownloadName}
+                            className="inline-flex items-center gap-1 bg-emerald-600 hover:bg-emerald-700 text-white font-black px-2.5 py-1 rounded-lg text-[10px]"
+                          >
+                            <Download className="w-3 h-3" />
+                            <span>Descargar</span>
+                          </a>
+                          <button
+                            type="button"
+                            onClick={handleRemoveReceipt}
+                            className="inline-flex items-center gap-1 bg-rose-100 hover:bg-rose-200 text-rose-800 font-black px-2.5 py-1 rounded-lg text-[10px] cursor-pointer"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                            <span>Eliminar</span>
+                          </button>
+                        </div>
+                      </div>
                     </div>
-                  </div>
-                </div>
+                  );
+                })()
               ) : (
                 <div className="bg-slate-50 border-2 border-dashed border-emerald-300 rounded-2xl p-6 text-center space-y-2">
-                  <ImageIcon className="w-10 h-10 text-emerald-500 mx-auto" />
+                  <div className="flex items-center justify-center gap-3 text-emerald-500">
+                    <FileText className="w-9 h-9" />
+                    <ImageIcon className="w-9 h-9" />
+                  </div>
                   <p className="text-xs font-black text-slate-700">
-                    Aún no se ha cargado foto del comprobante
+                    Aún no se ha cargado comprobante de pago
                   </p>
                   <p className="text-[11px] text-slate-500">
-                    Sube la captura de transferencia o ticket físico para almacenarlo en esta cuenta del viernes.
+                    Sube el comprobante en PDF del banco, captura de transferencia o foto del ticket para almacenarlo en esta cuenta del viernes.
                   </p>
                 </div>
               )}
@@ -2905,8 +3238,8 @@ export const ExpensesManager: React.FC<ExpensesManagerProps> = ({
                     {isProcessingMedia
                       ? 'Procesando...'
                       : receiptModalTarget.bill?.receiptImageUrl
-                      ? 'Cambiar Foto'
-                      : 'Cargar Foto de Comprobante'}
+                      ? 'Cambiar Comprobante'
+                      : 'Cargar PDF o Imagen'}
                   </span>
                 </button>
               </div>

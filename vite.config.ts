@@ -13,6 +13,13 @@ import {
   cancelClipPaymentIntent
 } from './server/clipProxy.js';
 import {
+  getAutocobroMercadoPagoStatus,
+  createAutocobroPaymentIntent,
+  checkAutocobroPaymentIntent,
+  cancelAutocobroPaymentIntent,
+  diagnoseAutocobroMercadoPago
+} from './server/autocobroMercadoPagoProxy.js';
+import {
   getSupabaseStatus,
   getSupabasePublicConfig,
   getSupabaseLatestWatermark,
@@ -172,6 +179,72 @@ function mercadoPagoDevPlugin(): Plugin {
           } catch (err: any) {
             res.writeHead(500, headers);
             return res.end(JSON.stringify({ error: 'CLIP_DEV_ERROR', message: err?.message || 'error' }));
+          }
+        }
+
+        // Endpoints Mercado Pago Point EXCLUSIVOS para Caja Rápida / Autocobro (Desarrollo local)
+        if (req.url && req.url.startsWith('/api/autocobro-mp/')) {
+          const headers = {
+            'Content-Type': 'application/json; charset=utf-8',
+            'Access-Control-Allow-Origin': '*',
+            'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+            'Access-Control-Allow-Methods': 'GET, POST, OPTIONS'
+          };
+
+          if (req.method === 'OPTIONS') {
+            res.writeHead(204, headers);
+            return res.end();
+          }
+
+          try {
+            const parsedUrl = new URL(req.url, 'http://localhost');
+            const pathname = parsedUrl.pathname;
+
+            if (pathname === '/api/autocobro-mp/status' && req.method === 'GET') {
+              const result = getAutocobroMercadoPagoStatus();
+              res.writeHead(result.statusCode || 200, headers);
+              return res.end(JSON.stringify(result.body));
+            }
+
+            if (pathname === '/api/autocobro-mp/diagnose' && req.method === 'GET') {
+              const result = await diagnoseAutocobroMercadoPago();
+              res.writeHead(result.statusCode || 200, headers);
+              return res.end(JSON.stringify(result.body));
+            }
+
+            if (req.method === 'POST') {
+              let bodyStr = '';
+              req.on('data', chunk => { bodyStr += chunk; });
+              req.on('end', async () => {
+                try {
+                  const payload = bodyStr ? JSON.parse(bodyStr) : {};
+                  if (pathname === '/api/autocobro-mp/payment-intent') {
+                    const result = await createAutocobroPaymentIntent(payload);
+                    res.writeHead(result.statusCode || 200, headers);
+                    return res.end(JSON.stringify(result.body));
+                  }
+                  if (pathname === '/api/autocobro-mp/check-intent') {
+                    const result = await checkAutocobroPaymentIntent(payload);
+                    res.writeHead(result.statusCode || 200, headers);
+                    return res.end(JSON.stringify(result.body));
+                  }
+                  if (pathname === '/api/autocobro-mp/cancel-intent') {
+                    const result = await cancelAutocobroPaymentIntent(payload);
+                    res.writeHead(result.statusCode || 200, headers);
+                    return res.end(JSON.stringify(result.body));
+                  }
+                  res.writeHead(404, headers);
+                  return res.end(JSON.stringify({ error: 'NOT_FOUND' }));
+                } catch (err: any) {
+                  res.writeHead(500, headers);
+                  return res.end(JSON.stringify({ error: 'AUTOCOBRO_MP_DEV_ERROR', message: err?.message || 'error' }));
+                }
+              });
+              return;
+            }
+          } catch (err: any) {
+            res.writeHead(500, headers);
+            return res.end(JSON.stringify({ error: 'AUTOCOBRO_MP_DEV_ERROR', message: err?.message || 'error' }));
           }
         }
 
@@ -448,8 +521,32 @@ function mercadoPagoDevPlugin(): Plugin {
                         ...(d.customers?.length ? { customers: mergeQuick(base.customers, d.customers, c => c?.id || c?.phone) } : {}),
                         ...(d.operationalExpenses?.length ? { operationalExpenses: mergeQuick(base.operationalExpenses, d.operationalExpenses, e => e?.id) } : {}),
                         ...(d.supplierBills?.length ? { supplierBills: mergeQuick(base.supplierBills, d.supplierBills, b => b?.id) } : {}),
-                        ...(d.supplierBankProfiles?.length ? { supplierBankProfiles: mergeQuick(base.supplierBankProfiles, d.supplierBankProfiles, b => b?.id) } : {}),
-                        ...(d.vipCustomers?.length ? { vipCustomers: mergeQuick(base.vipCustomers, d.vipCustomers, c => c?.id) } : {}),
+                        ...(d.supplierBankProfiles?.length ? {
+                          supplierBankProfiles: (() => {
+                            const m = new Map<string, any>();
+                            const ts = (r: any) => (r?.updatedAt ? (Date.parse(r.updatedAt) || 0) : 0);
+                            for (const x of (base.supplierBankProfiles || [])) if (x?.id) m.set(String(x.id), x);
+                            for (const x of d.supplierBankProfiles) {
+                              if (!x?.id) continue;
+                              const p = m.get(String(x.id));
+                              m.set(String(x.id), p ? (ts(x) >= ts(p) ? { ...p, ...x } : { ...x, ...p }) : x);
+                            }
+                            return Array.from(m.values());
+                          })()
+                        } : {}),
+                        ...(d.vipCustomers?.length ? {
+                          vipCustomers: (() => {
+                            const m = new Map<string, any>();
+                            const ts = (r: any) => (r?.updatedAt ? (Date.parse(r.updatedAt) || 0) : 0);
+                            for (const x of (base.vipCustomers || [])) if (x?.id) m.set(String(x.id), x);
+                            for (const x of d.vipCustomers) {
+                              if (!x?.id) continue;
+                              const p = m.get(String(x.id));
+                              m.set(String(x.id), p ? (ts(x) >= ts(p) ? { ...p, ...x } : { ...x, ...p }) : x);
+                            }
+                            return Array.from(m.values());
+                          })()
+                        } : {}),
                         ...(d.vipOrders?.length ? { vipOrders: mergeQuick(base.vipOrders, d.vipOrders, o => o?.id) } : {}),
                         ...(d.dailyDeliveries?.length ? { dailyDeliveries: mergeQuick(base.dailyDeliveries, d.dailyDeliveries, x => x?.date && x?.shift ? `${x.date}_${x.shift}` : x?.id) } : {}),
                         ...(d.driverCustomers?.length ? { driverCustomers: mergeQuick(base.driverCustomers, d.driverCustomers, c => c?.id) } : {}),
@@ -500,6 +597,28 @@ function mercadoPagoDevPlugin(): Plugin {
                   if (d.outflows?.length) store.outflows = mergeArr(store.outflows, d.outflows, o => o?.id);
                   if (d.operationalExpenses?.length) store.operationalExpenses = mergeArr(store.operationalExpenses, d.operationalExpenses, e => e?.id);
                   if (d.supplierBills?.length) store.supplierBills = mergeArr(store.supplierBills, d.supplierBills, b => b?.id);
+                  if (d.supplierBankProfiles?.length) {
+                    const m = new Map<string, any>();
+                    const ts = (r: any) => (r?.updatedAt ? (Date.parse(r.updatedAt) || 0) : 0);
+                    for (const x of (store.supplierBankProfiles || [])) if (x?.id) m.set(String(x.id), x);
+                    for (const x of d.supplierBankProfiles) {
+                      if (!x?.id) continue;
+                      const p = m.get(String(x.id));
+                      m.set(String(x.id), p ? (ts(x) >= ts(p) ? { ...p, ...x } : { ...x, ...p }) : x);
+                    }
+                    store.supplierBankProfiles = Array.from(m.values());
+                  }
+                  if (d.vipCustomers?.length) {
+                    const m = new Map<string, any>();
+                    const ts = (r: any) => (r?.updatedAt ? (Date.parse(r.updatedAt) || 0) : 0);
+                    for (const x of (store.vipCustomers || [])) if (x?.id) m.set(String(x.id), x);
+                    for (const x of d.vipCustomers) {
+                      if (!x?.id) continue;
+                      const p = m.get(String(x.id));
+                      m.set(String(x.id), p ? (ts(x) >= ts(p) ? { ...p, ...x } : { ...x, ...p }) : x);
+                    }
+                    store.vipCustomers = Array.from(m.values());
+                  }
                   if (d.vipOrders?.length) store.vipOrders = mergeArr(store.vipOrders, d.vipOrders, o => o?.id);
                   if (d.dailyDeliveries?.length) store.dailyDeliveries = mergeArr(store.dailyDeliveries, d.dailyDeliveries, x => x?.date && x?.shift ? `${x.date}_${x.shift}` : x?.id);
                   if (d.driverSettlements?.length) store.driverSettlements = mergeArr(store.driverSettlements, d.driverSettlements, s => s?.id);
@@ -561,8 +680,28 @@ function mercadoPagoDevPlugin(): Plugin {
                       customers: mergeArr(base.customers, remote.customers, c => c?.id || c?.phone),
                       operationalExpenses: mergeArr(base.operationalExpenses, remote.operationalExpenses, e => e?.id),
                       supplierBills: mergeArr(base.supplierBills, remote.supplierBills, b => b?.id),
-                      supplierBankProfiles: mergeArr(base.supplierBankProfiles, remote.supplierBankProfiles, b => b?.id),
-                      vipCustomers: mergeArr(base.vipCustomers, remote.vipCustomers, c => c?.id),
+                      supplierBankProfiles: (() => {
+                        const m = new Map<string, any>();
+                        const ts = (r: any) => (r?.updatedAt ? (Date.parse(r.updatedAt) || 0) : 0);
+                        for (const x of (base.supplierBankProfiles || [])) if (x?.id) m.set(String(x.id), x);
+                        for (const x of (remote.supplierBankProfiles || [])) {
+                          if (!x?.id) continue;
+                          const p = m.get(String(x.id));
+                          m.set(String(x.id), p ? (ts(x) >= ts(p) ? { ...p, ...x } : { ...x, ...p }) : x);
+                        }
+                        return Array.from(m.values());
+                      })(),
+                      vipCustomers: (() => {
+                        const m = new Map<string, any>();
+                        const ts = (r: any) => (r?.updatedAt ? (Date.parse(r.updatedAt) || 0) : 0);
+                        for (const x of (base.vipCustomers || [])) if (x?.id) m.set(String(x.id), x);
+                        for (const x of (remote.vipCustomers || [])) {
+                          if (!x?.id) continue;
+                          const p = m.get(String(x.id));
+                          m.set(String(x.id), p ? (ts(x) >= ts(p) ? { ...p, ...x } : { ...x, ...p }) : x);
+                        }
+                        return Array.from(m.values());
+                      })(),
                       vipOrders: mergeArr(base.vipOrders, remote.vipOrders, o => o?.id),
                       dailyDeliveries: mergeArr(base.dailyDeliveries, remote.dailyDeliveries, d => d?.date && d?.shift ? `${d.date}_${d.shift}` : null),
                       driverCustomers: mergeArr(base.driverCustomers, remote.driverCustomers, c => c?.id),
@@ -768,22 +907,27 @@ function mercadoPagoDevPlugin(): Plugin {
                   } : b);
                 }
 
-                // Merge supplierBankProfiles
+                // Merge supplierBankProfiles (respetando updatedAt más reciente)
+                const getTsDev = (r: any) => (r?.updatedAt ? (Date.parse(r.updatedAt) || 0) : 0);
                 const bankMap = new Map();
                 for (const bp of (current.supplierBankProfiles || [])) {
                   if (bp?.id) bankMap.set(bp.id, bp);
                 }
                 for (const bp of (payload.supplierBankProfiles || [])) {
-                  if (bp?.id) bankMap.set(bp.id, { ...(bankMap.get(bp.id) || {}), ...bp });
+                  if (!bp?.id) continue;
+                  const prev = bankMap.get(bp.id);
+                  bankMap.set(bp.id, prev ? (getTsDev(bp) >= getTsDev(prev) ? { ...prev, ...bp } : { ...bp, ...prev }) : bp);
                 }
 
-                // Merge vipCustomers
+                // Merge vipCustomers (respetando updatedAt más reciente para fijar el último precio)
                 const vipCustMap = new Map();
                 for (const vc of (current.vipCustomers || [])) {
                   if (vc?.id && !delVipCustSet.has(vc.id)) vipCustMap.set(vc.id, vc);
                 }
                 for (const vc of (payload.vipCustomers || [])) {
-                  if (vc?.id && !delVipCustSet.has(vc.id)) vipCustMap.set(vc.id, { ...(vipCustMap.get(vc.id) || {}), ...vc });
+                  if (!vc?.id || delVipCustSet.has(vc.id)) continue;
+                  const prev = vipCustMap.get(vc.id);
+                  vipCustMap.set(vc.id, prev ? (getTsDev(vc) >= getTsDev(prev) ? { ...prev, ...vc } : { ...vc, ...prev }) : vc);
                 }
 
                 // Merge vipOrders (preservando comprobantes y PDFs/XMLs)

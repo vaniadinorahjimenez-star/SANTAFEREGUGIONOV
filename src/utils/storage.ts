@@ -2707,25 +2707,67 @@ export const DEFAULT_EXPENSE_TEMPLATES_ZAKIA: RecurringExpenseTemplate[] = [
 
 export const DEFAULT_EXPENSE_TEMPLATES: RecurringExpenseTemplate[] = DEFAULT_EXPENSE_TEMPLATES_REFUGIO;
 
-export function loadExpenseTemplates(branch: 'refugio' | 'zakia' = 'refugio'): RecurringExpenseTemplate[] {
+export function getDeletedExpenseTemplateKeys(branch: 'refugio' | 'zakia' = 'refugio'): Set<string> {
   try {
-    const key = branch === 'zakia' ? 'santafe_expense_templates_zakia_v1' : 'santafe_expense_templates_v2';
+    const key = branch === 'zakia' ? 'santafe_deleted_expense_templates_zakia_v1' : 'santafe_deleted_expense_templates_refugio_v1';
     const raw = localStorage.getItem(key);
     if (raw) {
       const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed) && parsed.length >= 23) {
-        return parsed.map((t: RecurringExpenseTemplate) => ({
-          ...t,
-          branch: t.branch || branch,
-          // Por defecto la renta y conceptos mensuales son de pago mensual completo
-          frequency: t.frequency || (t.category === 'renta' ? 'mensual' : 'semanal')
-        }));
+      if (Array.isArray(parsed)) return new Set(parsed.map(String));
+    }
+  } catch {}
+  return new Set();
+}
+
+export function markExpenseTemplateAsDeleted(branch: 'refugio' | 'zakia', keys: string[]): void {
+  try {
+    const storageKey = branch === 'zakia' ? 'santafe_deleted_expense_templates_zakia_v1' : 'santafe_deleted_expense_templates_refugio_v1';
+    const existing = getDeletedExpenseTemplateKeys(branch);
+    keys.filter(Boolean).forEach(k => existing.add(String(k)));
+    safeSetItem(storageKey, JSON.stringify(Array.from(existing)));
+  } catch {}
+}
+
+export function unmarkExpenseTemplateAsDeleted(branch: 'refugio' | 'zakia', keys: string[]): void {
+  try {
+    const storageKey = branch === 'zakia' ? 'santafe_deleted_expense_templates_zakia_v1' : 'santafe_deleted_expense_templates_refugio_v1';
+    const existing = getDeletedExpenseTemplateKeys(branch);
+    let changed = false;
+    keys.filter(Boolean).forEach(k => {
+      if (existing.delete(String(k))) changed = true;
+    });
+    if (changed) {
+      safeSetItem(storageKey, JSON.stringify(Array.from(existing)));
+    }
+  } catch {}
+}
+
+export function loadExpenseTemplates(branch: 'refugio' | 'zakia' = 'refugio'): RecurringExpenseTemplate[] {
+  const defaults = branch === 'zakia' ? DEFAULT_EXPENSE_TEMPLATES_ZAKIA : DEFAULT_EXPENSE_TEMPLATES_REFUGIO;
+  try {
+    const primaryKey = branch === 'zakia' ? 'santafe_expense_templates_zakia_v1' : 'santafe_expense_templates_v2';
+    const fallbackKey = branch === 'refugio' ? 'santafe_expense_templates_refugio_v1' : null;
+    const raw = localStorage.getItem(primaryKey) || (fallbackKey ? localStorage.getItem(fallbackKey) : null);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        const normalizedSaved = parsed
+          .filter((t: any) => t && t.id && t.concept)
+          .map((t: RecurringExpenseTemplate) => ({
+            ...t,
+            branch: t.branch || branch,
+            // Por defecto la renta y conceptos mensuales son de pago mensual completo
+            frequency: t.frequency || (t.category === 'renta' ? 'mensual' : 'semanal')
+          }));
+        const existingIds = new Set(normalizedSaved.map(t => t.id));
+        const missingDefaults = defaults.filter(d => !existingIds.has(d.id));
+        return [...normalizedSaved, ...missingDefaults];
       }
     }
   } catch (e) {
     console.warn('Error loading expense templates', e);
   }
-  return branch === 'zakia' ? DEFAULT_EXPENSE_TEMPLATES_ZAKIA : DEFAULT_EXPENSE_TEMPLATES_REFUGIO;
+  return defaults;
 }
 
 export function saveExpenseTemplates(templates: RecurringExpenseTemplate[], branch: 'refugio' | 'zakia' = 'refugio'): void {
@@ -3177,29 +3219,47 @@ function mergeVipBreadItems(baseItems: VipBreadItem[] = [], extraItems: VipBread
     if (!prev) {
       map.set(k, it);
     } else {
+      const hasValidPrice = typeof it.unitPrice === 'number' && Number.isFinite(it.unitPrice) && it.unitPrice >= 0;
       map.set(k, {
         ...prev,
         ...it,
-        unitPrice: typeof it.unitPrice === 'number' && it.unitPrice > 0 ? it.unitPrice : prev.unitPrice
+        unitPrice: hasValidPrice ? it.unitPrice : prev.unitPrice
       });
     }
   }
   return Array.from(map.values());
 }
 
+function getVipCustomerTimestamp(c?: VipCustomer): number {
+  if (!c) return 0;
+  if (c.updatedAt) {
+    const t = Date.parse(c.updatedAt);
+    if (!Number.isNaN(t)) return t;
+  }
+  return 0;
+}
+
 function enrichVipCustomerWithDefaults(c: VipCustomer): VipCustomer {
   const canonicalId = resolveCanonicalVipCustomerId(c);
   const def = DEFAULT_VIP_MAP.get(canonicalId);
   if (!def) return { ...c, id: canonicalId };
+
+  // Si el usuario ya guardó explícitamente precios/productos (tiene updatedAt y lista de items),
+  // respetar EXACTAMENTE sus precios y productos sin que los valores por defecto los sobreescriban.
+  const hasExplicitCatalog = Boolean(c.updatedAt) && Array.isArray(c.items) && c.items.length > 0;
+  const finalItems = hasExplicitCatalog
+    ? c.items!
+    : mergeVipBreadItems(def.items || [], Array.isArray(c.items) ? c.items : []);
+
   return {
     ...def,
     ...c,
     id: def.id,
-    name: def.name,
-    sortOrder: def.sortOrder,
+    name: c.name?.trim() ? c.name : def.name,
+    sortOrder: c.sortOrder ?? def.sortOrder,
     businessName: c.businessName || def.businessName,
     notes: c.notes || def.notes,
-    items: mergeVipBreadItems(def.items || [], Array.isArray(c.items) ? c.items : [])
+    items: finalItems
   };
 }
 
@@ -3208,17 +3268,32 @@ function combineVipCustomerRecord(prev: VipCustomer | undefined, incoming: VipCu
   const base = prev ? enrichVipCustomerWithDefaults(prev) : undefined;
   const inc = enrichVipCustomerWithDefaults({ ...incoming, id: canonicalId });
   if (!base) return inc;
-  const mergedItems = mergeVipBreadItems(base.items || [], inc.items || []);
+
+  const prevTime = getVipCustomerTimestamp(prev);
+  const incTime = getVipCustomerTimestamp(incoming);
+  // El registro con updatedAt más reciente SIEMPRE gana en precios y catálogo para que jamás se reviertan
+  const newer = incTime >= prevTime ? inc : base;
+  const older = incTime >= prevTime ? base : inc;
+  const newerHasExplicitTimestamp = Math.max(prevTime, incTime) > 0;
+
+  const mergedItems =
+    newerHasExplicitTimestamp && Array.isArray(newer.items) && newer.items.length > 0
+      ? newer.items
+      : mergeVipBreadItems(older.items || [], newer.items || []);
+
   return enrichVipCustomerWithDefaults({
-    ...base,
-    ...inc,
+    ...older,
+    ...newer,
     id: canonicalId,
-    phone: inc.phone || base.phone,
-    rfc: inc.rfc || base.rfc,
-    businessName: inc.businessName || base.businessName,
-    notes: inc.notes || base.notes,
-    requiresInvoice: Boolean(inc.requiresInvoice || base.requiresInvoice),
-    items: mergedItems
+    phone: newer.phone || older.phone,
+    rfc: newer.rfc || older.rfc,
+    businessName: newer.businessName || older.businessName,
+    notes: newer.notes || older.notes,
+    requiresInvoice: newerHasExplicitTimestamp
+      ? Boolean(newer.requiresInvoice)
+      : Boolean(newer.requiresInvoice || older.requiresInvoice),
+    items: mergedItems,
+    updatedAt: newer.updatedAt || older.updatedAt
   });
 }
 

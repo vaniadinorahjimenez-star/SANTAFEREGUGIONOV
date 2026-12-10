@@ -216,8 +216,16 @@ export const VipCustomersManager: React.FC<VipCustomersManagerProps> = ({
   // Borrador local por campo de cantidad para escribir/borrar libremente sin perder foco ni disparar borrado a mitad de tecleo
   const [qtyDrafts, setQtyDrafts] = useState<Record<string, string>>({});
 
+  // Edición rápida de precio unitario en línea (fija el nuevo precio permanentemente para todos los días siguientes)
+  const [inlinePriceEdit, setInlinePriceEdit] = useState<{
+    clientId: string;
+    breadName: string;
+    value: string;
+  } | null>(null);
+
   useEffect(() => {
     setQtyDrafts({});
+    setInlinePriceEdit(null);
   }, [selectedDate]);
 
   // Confirmaciones rápidas sin window.alert/window.confirm
@@ -1105,6 +1113,7 @@ export const VipCustomersManager: React.FC<VipCustomersManagerProps> = ({
             .join(', ')
         : 'Pan Surtido';
 
+    const nowIso = new Date().toISOString();
     const savedCustomer: VipCustomer = {
       id: customerToEdit?.id || `vip_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       name: custName.trim(),
@@ -1116,13 +1125,91 @@ export const VipCustomersManager: React.FC<VipCustomersManagerProps> = ({
       items: finalItems,
       requiresInvoice: custRequiresInvoice,
       notes: custNotes.trim() || undefined,
-      createdAt: customerToEdit?.createdAt || new Date().toISOString()
+      createdAt: customerToEdit?.createdAt || nowIso,
+      updatedAt: nowIso
     };
 
     onSaveCustomer(savedCustomer);
+    syncActiveDayOrderWithNewPrices(savedCustomer, finalItems);
     playCashSound();
-    showToast(customerToEdit ? `Cliente ${savedCustomer.name} actualizado` : `Cliente ${savedCustomer.name} agregado`);
+    showToast(
+      customerToEdit
+        ? `Precios y datos de ${savedCustomer.name} fijados para todos los días`
+        : `Cliente ${savedCustomer.name} agregado`
+    );
     setIsCustomerModalOpen(false);
+  };
+
+  // Si el cliente ya tiene pedido capturado en el día seleccionado, actualizar su precio unitario y total al nuevo precio fijado
+  const syncActiveDayOrderWithNewPrices = (client: VipCustomer, updatedItems: VipBreadItem[]) => {
+    const canonicalClientId = resolveCanonicalVipCustomerId(client);
+    const existingOrder = dateOrderByCustomerId.get(canonicalClientId) || dateOrderByCustomerId.get(client.id);
+    if (!existingOrder || !Array.isArray(existingOrder.items) || existingOrder.items.length === 0) return;
+
+    const priceByNorm = new Map<string, number>();
+    for (const it of updatedItems) {
+      if (it?.breadName) priceByNorm.set(normalizeVipNameKey(it.breadName), it.unitPrice);
+    }
+
+    let priceChanged = false;
+    const recalculatedItems: VipOrderItem[] = existingOrder.items.map(orderItem => {
+      const nextUnit = priceByNorm.get(normalizeVipNameKey(orderItem.breadName));
+      if (typeof nextUnit === 'number' && Number.isFinite(nextUnit) && nextUnit >= 0 && nextUnit !== orderItem.unitPrice) {
+        priceChanged = true;
+        return {
+          ...orderItem,
+          unitPrice: nextUnit,
+          total: Math.round(orderItem.quantity * nextUnit * 100) / 100
+        };
+      }
+      return orderItem;
+    });
+
+    if (!priceChanged) return;
+    const nextTotal = Math.round(recalculatedItems.reduce((s, it) => s + it.total, 0) * 100) / 100;
+    onSaveOrder({
+      ...existingOrder,
+      items: recalculatedItems,
+      totalAmount: nextTotal,
+      updatedAt: new Date().toISOString()
+    });
+  };
+
+  // Guardar precio modificado directamente desde la tarjeta del cliente (queda fijo para todos los días siguientes)
+  const handleCommitInlinePrice = (client: VipCustomer, breadName: string, rawVal: string) => {
+    setInlinePriceEdit(null);
+    const parsed = parseFloat(rawVal.replace(',', '.'));
+    if (isNaN(parsed) || parsed < 0) return;
+    const cleanPrice = Math.round(parsed * 100) / 100;
+
+    const currentItems = getClientItems(client);
+    const targetNorm = normalizeVipNameKey(breadName);
+    const prevItem = currentItems.find(it => normalizeVipNameKey(it.breadName) === targetNorm);
+    if (prevItem && prevItem.unitPrice === cleanPrice) return;
+
+    const updatedItems: VipBreadItem[] = prevItem
+      ? currentItems.map(it =>
+          normalizeVipNameKey(it.breadName) === targetNorm ? { ...it, unitPrice: cleanPrice } : it
+        )
+      : [...currentItems, { breadName, unitPrice: cleanPrice }];
+
+    const summaryBread = updatedItems
+      .slice(0, 3)
+      .map(i => `${i.breadName} ($${i.unitPrice.toFixed(2)})`)
+      .join(', ');
+
+    const nowIso = new Date().toISOString();
+    const updatedClient: VipCustomer = {
+      ...client,
+      defaultBreadType: summaryBread || client.defaultBreadType,
+      items: updatedItems,
+      updatedAt: nowIso
+    };
+
+    onSaveCustomer(updatedClient);
+    syncActiveDayOrderWithNewPrices(updatedClient, updatedItems);
+    playCashSound();
+    showToast(`Precio fijado: ${breadName} de ${client.name} ahora es $${cleanPrice.toFixed(2)} para próximos días`);
   };
 
   // Modal rápido "+ Producto" directo sobre un cliente
@@ -1145,21 +1232,38 @@ export const VipCustomersManager: React.FC<VipCustomersManagerProps> = ({
     }
 
     const currentItems = getClientItems(quickAddProductClient);
-    const updatedItems: VipBreadItem[] = [
-      ...currentItems,
-      {
-        breadName: name,
-        unitPrice: Math.round(price * 100) / 100,
-        ...(quickProdCategory.trim() ? { category: quickProdCategory.trim() } : {})
-      }
-    ];
+    const cleanPrice = Math.round(price * 100) / 100;
+    const targetNorm = normalizeVipNameKey(name);
+    const alreadyExists = currentItems.some(it => normalizeVipNameKey(it.breadName) === targetNorm);
+    const updatedItems: VipBreadItem[] = alreadyExists
+      ? currentItems.map(it =>
+          normalizeVipNameKey(it.breadName) === targetNorm
+            ? { ...it, unitPrice: cleanPrice, ...(quickProdCategory.trim() ? { category: quickProdCategory.trim() } : {}) }
+            : it
+        )
+      : [
+          ...currentItems,
+          {
+            breadName: name,
+            unitPrice: cleanPrice,
+            ...(quickProdCategory.trim() ? { category: quickProdCategory.trim() } : {})
+          }
+        ];
 
-    onSaveCustomer({
+    const updatedClient: VipCustomer = {
       ...quickAddProductClient,
-      items: updatedItems
-    });
+      items: updatedItems,
+      updatedAt: new Date().toISOString()
+    };
+
+    onSaveCustomer(updatedClient);
+    syncActiveDayOrderWithNewPrices(updatedClient, updatedItems);
     playCashSound();
-    showToast(`Producto "${name}" ($${price.toFixed(2)}) agregado a ${quickAddProductClient.name}`);
+    showToast(
+      alreadyExists
+        ? `Precio de "${name}" fijado en $${cleanPrice.toFixed(2)} para ${quickAddProductClient.name}`
+        : `Producto "${name}" ($${cleanPrice.toFixed(2)}) agregado a ${quickAddProductClient.name}`
+    );
     setQuickAddProductClient(null);
   };
 
@@ -2459,13 +2563,59 @@ export const VipCustomersManager: React.FC<VipCustomersManagerProps> = ({
                                     qty > 0 ? 'bg-amber-50/70' : 'bg-white hover:bg-slate-50/70'
                                   }`}
                                 >
-                                  <div className="min-w-0 flex-1 flex items-baseline gap-1.5">
+                                  <div className="min-w-0 flex-1 flex items-center gap-1.5">
                                     <span className="font-bold text-xs text-slate-900 truncate">
                                       {item.breadName}
                                     </span>
-                                    <span className="text-[10.5px] font-mono font-bold text-slate-500 tabular-nums shrink-0">
-                                      ${item.unitPrice.toFixed(2)}
-                                    </span>
+                                    {inlinePriceEdit &&
+                                    inlinePriceEdit.clientId === client.id &&
+                                    inlinePriceEdit.breadName === item.breadName ? (
+                                      <div className="inline-flex items-center gap-0.5 shrink-0">
+                                        <span className="text-[10px] font-black text-amber-700">$</span>
+                                        <input
+                                          type="number"
+                                          step="0.50"
+                                          min="0"
+                                          autoFocus
+                                          value={inlinePriceEdit.value}
+                                          onClick={(e) => e.stopPropagation()}
+                                          onChange={(e) =>
+                                            setInlinePriceEdit(prev =>
+                                              prev ? { ...prev, value: e.target.value } : null
+                                            )
+                                          }
+                                          onBlur={() =>
+                                            handleCommitInlinePrice(client, item.breadName, inlinePriceEdit.value)
+                                          }
+                                          onKeyDown={(e) => {
+                                            if (e.key === 'Enter') {
+                                              e.preventDefault();
+                                              handleCommitInlinePrice(client, item.breadName, inlinePriceEdit.value);
+                                            } else if (e.key === 'Escape') {
+                                              setInlinePriceEdit(null);
+                                            }
+                                          }}
+                                          className="w-16 h-6 px-1 text-[11px] font-mono font-black text-amber-900 bg-amber-50 border border-amber-400 rounded focus:outline-none focus:ring-2 focus:ring-amber-300"
+                                          aria-label={`Nuevo precio para ${item.breadName}`}
+                                        />
+                                      </div>
+                                    ) : (
+                                      <button
+                                        type="button"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          setInlinePriceEdit({
+                                            clientId: client.id,
+                                            breadName: item.breadName,
+                                            value: String(item.unitPrice)
+                                          });
+                                        }}
+                                        title="Clic para modificar y fijar este precio para los días siguientes"
+                                        className="text-[10.5px] font-mono font-bold text-slate-600 hover:text-amber-800 hover:bg-amber-100/80 px-1 py-0.5 rounded tabular-nums shrink-0 transition-colors cursor-pointer"
+                                      >
+                                        ${item.unitPrice.toFixed(2)}
+                                      </button>
+                                    )}
                                   </div>
 
                                   {/* Controles rápidos y campo numérico directamente editable */}

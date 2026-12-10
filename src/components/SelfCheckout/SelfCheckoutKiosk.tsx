@@ -20,13 +20,9 @@ import {
   getTodayString,
 } from '../../utils/storage';
 import { playBeep } from '../../utils/audio';
-import {
-  ClipTerminalStatus,
-  fetchClipTerminalStatus,
-} from '../../services/clipTerminalService';
 import { usePWAInstall } from '../../hooks/usePWAInstall';
 import { SmilingBolillito } from './SmilingBolillito';
-import { ClipPaymentModal } from './ClipPaymentModal';
+import { AutocobroMercadoPagoModal } from './AutocobroMercadoPagoModal';
 import {
   AutocobroAppInstallModal,
   AutocobroOrientationMode,
@@ -144,7 +140,6 @@ export const SelfCheckoutKiosk: React.FC<SelfCheckoutKioskProps> = ({
     totalPieces: number;
     folio: string;
   }>({ amount: 0, totalPieces: 0, folio: '' });
-  const [clipStatus, setClipStatus] = useState<ClipTerminalStatus | null>(null);
   const [isInstallModalOpen, setIsInstallModalOpen] = useState<boolean>(false);
   const [orientationMode, setOrientationMode] = useState<AutocobroOrientationMode>(() => {
     if (typeof window === 'undefined') return 'auto';
@@ -229,16 +224,6 @@ export const SelfCheckoutKiosk: React.FC<SelfCheckoutKioskProps> = ({
       }
     } catch {}
   };
-
-  useEffect(() => {
-    let active = true;
-    fetchClipTerminalStatus(branch).then((status) => {
-      if (active) setClipStatus(status);
-    });
-    return () => {
-      active = false;
-    };
-  }, [branch]);
 
   const branchTickets = useMemo(
     () => tickets.filter((t) => (t.branch || 'refugio') === branch),
@@ -412,7 +397,7 @@ export const SelfCheckoutKiosk: React.FC<SelfCheckoutKioskProps> = ({
       discount: 0,
       total: totalAmount,
       paymentMethod: 'tarjeta',
-      cardTerminal: 'clip',
+      cardTerminal: 'mercadopago',
       cardAuthCode: details.authCode,
       cardReference: details.reference || activeFolio,
       cardLast4: details.cardLast4,
@@ -420,7 +405,7 @@ export const SelfCheckoutKiosk: React.FC<SelfCheckoutKioskProps> = ({
       change: 0,
       pointsEarned: 0,
       pointsRedeemed: 0,
-      cashier: details.isTestMode ? 'Autocobro (Prueba)' : 'Autocobro',
+      cashier: 'Autocobro',
       shift: new Date().getHours() < 15 ? 'turno1' : 'turno2',
     };
 
@@ -875,28 +860,18 @@ export const SelfCheckoutKiosk: React.FC<SelfCheckoutKioskProps> = ({
               </button>
 
               <div className="flex items-center justify-between text-[11px] font-bold text-slate-700 px-0.5">
-                <span>💳 Solo pago con tarjeta · Clip</span>
-                {!standalone && clipStatus && (
-                  <span
-                    className={
-                      clipStatus.configured ? 'text-emerald-700 font-black' : 'text-amber-800 font-black'
-                    }
-                  >
-                    {clipStatus.configured ? 'Clip activa' : 'Pendiente credenciales'}
-                  </span>
-                )}
+                <span>💳 Solo pago con tarjeta · Mercado Pago Point</span>
               </div>
             </div>
           </div>
         </aside>
       </div>
 
-      {/* Modal de cobro Clip */}
-      <ClipPaymentModal
+      {/* Modal de cobro Mercado Pago Point exclusivo de Caja Rápida / Autocobro */}
+      <AutocobroMercadoPagoModal
         isOpen={isPaymentOpen}
         amount={paymentSnapshot.amount}
         folio={paymentSnapshot.folio || activeFolio}
-        branch={branch}
         totalPieces={paymentSnapshot.totalPieces}
         onCancel={handleClosePaymentModal}
         onSuccess={handlePaymentCompleteAndReset}

@@ -13,6 +13,13 @@ import {
   cancelClipPaymentIntent
 } from './server/clipProxy.js';
 import {
+  getAutocobroMercadoPagoStatus,
+  createAutocobroPaymentIntent,
+  checkAutocobroPaymentIntent,
+  cancelAutocobroPaymentIntent,
+  diagnoseAutocobroMercadoPago
+} from './server/autocobroMercadoPagoProxy.js';
+import {
   getSupabaseStatus,
   getSupabasePublicConfig,
   getSupabaseLatestWatermark,
@@ -490,11 +497,30 @@ async function ensureSupabaseHydrated(force = false) {
             }
             return Array.from(delMap.values());
           };
+          const mergeByUpdatedAt = (existing, incoming, keyFn) => {
+            const map = new Map();
+            const getTs = (r) => (r?.updatedAt ? (Date.parse(r.updatedAt) || 0) : 0);
+            for (const x of existing || []) {
+              const k = keyFn(x);
+              if (k) map.set(k, x);
+            }
+            for (const x of incoming || []) {
+              const k = keyFn(x);
+              if (!k) continue;
+              const prev = map.get(k);
+              if (!prev) {
+                map.set(k, x);
+              } else {
+                map.set(k, getTs(x) >= getTs(prev) ? { ...prev, ...x } : { ...x, ...prev });
+              }
+            }
+            return Array.from(map.values());
+          };
           if (remote.customers?.length) serverStore.customers = simpleMerge(serverStore.customers, remote.customers, c => c?.id || c?.phone);
           if (remote.operationalExpenses?.length) serverStore.operationalExpenses = simpleMerge(serverStore.operationalExpenses, remote.operationalExpenses, e => e?.id);
           if (remote.supplierBills?.length) serverStore.supplierBills = mergeSupplierBillsServer(serverStore.supplierBills, remote.supplierBills);
-          if (remote.supplierBankProfiles?.length) serverStore.supplierBankProfiles = simpleMerge(serverStore.supplierBankProfiles, remote.supplierBankProfiles, b => b?.id);
-          if (remote.vipCustomers?.length) serverStore.vipCustomers = simpleMerge(serverStore.vipCustomers, remote.vipCustomers, c => c?.id);
+          if (remote.supplierBankProfiles?.length) serverStore.supplierBankProfiles = mergeByUpdatedAt(serverStore.supplierBankProfiles, remote.supplierBankProfiles, b => b?.id);
+          if (remote.vipCustomers?.length) serverStore.vipCustomers = mergeByUpdatedAt(serverStore.vipCustomers, remote.vipCustomers, c => c?.id);
           if (remote.vipOrders?.length) serverStore.vipOrders = simpleMerge(serverStore.vipOrders, remote.vipOrders, o => o?.id);
           if (remote.driverCustomers?.length) serverStore.driverCustomers = simpleMerge(serverStore.driverCustomers, remote.driverCustomers, c => c?.id);
           if (remote.dailyDeliveries?.length) serverStore.dailyDeliveries = deepMergeDailyDeliveriesServer(serverStore.dailyDeliveries, remote.dailyDeliveries);
@@ -594,12 +620,31 @@ function mergeDeltaIntoServerStore(remoteDelta) {
     serverStore.supplierBills = simpleMerge(serverStore.supplierBills, remoteDelta.supplierBills, b => b?.id);
     changed = true;
   }
+  const mergeDeltaByUpdatedAt = (existing, incoming, keyFn) => {
+    const map = new Map();
+    const getTs = (r) => (r?.updatedAt ? (Date.parse(r.updatedAt) || 0) : 0);
+    for (const x of existing || []) {
+      const k = keyFn(x);
+      if (k) map.set(k, x);
+    }
+    for (const x of incoming || []) {
+      const k = keyFn(x);
+      if (!k) continue;
+      const prev = map.get(k);
+      if (!prev) {
+        map.set(k, x);
+      } else {
+        map.set(k, getTs(x) >= getTs(prev) ? { ...prev, ...x } : { ...x, ...prev });
+      }
+    }
+    return Array.from(map.values());
+  };
   if (Array.isArray(remoteDelta.supplierBankProfiles) && remoteDelta.supplierBankProfiles.length > 0) {
-    serverStore.supplierBankProfiles = simpleMerge(serverStore.supplierBankProfiles, remoteDelta.supplierBankProfiles, b => b?.id);
+    serverStore.supplierBankProfiles = mergeDeltaByUpdatedAt(serverStore.supplierBankProfiles, remoteDelta.supplierBankProfiles, b => b?.id);
     changed = true;
   }
   if (Array.isArray(remoteDelta.vipCustomers) && remoteDelta.vipCustomers.length > 0) {
-    serverStore.vipCustomers = simpleMerge(serverStore.vipCustomers, remoteDelta.vipCustomers, c => c?.id);
+    serverStore.vipCustomers = mergeDeltaByUpdatedAt(serverStore.vipCustomers, remoteDelta.vipCustomers, c => c?.id);
     changed = true;
   }
   if (Array.isArray(remoteDelta.vipOrders) && remoteDelta.vipOrders.length > 0) {
@@ -1014,10 +1059,20 @@ app.post(['/api/sync', '/.netlify/functions/sync-data'], (req, res) => {
       serverStore.supplierBills = (serverStore.supplierBills || []).filter(b => b?.id && !delBills.has(b.id));
     }
 
+    const getRecordUpdatedTs = (r) => (r?.updatedAt ? (Date.parse(r.updatedAt) || 0) : 0);
+
     if (Array.isArray(payload.supplierBankProfiles) && payload.supplierBankProfiles.length > 0) {
       const bankMap = new Map();
       (serverStore.supplierBankProfiles || []).forEach(bp => { if (bp?.id) bankMap.set(bp.id, bp); });
-      payload.supplierBankProfiles.forEach(bp => { if (bp?.id) bankMap.set(bp.id, { ...(bankMap.get(bp.id) || {}), ...bp }); });
+      payload.supplierBankProfiles.forEach(bp => {
+        if (!bp?.id) return;
+        const prev = bankMap.get(bp.id);
+        if (!prev) {
+          bankMap.set(bp.id, bp);
+        } else {
+          bankMap.set(bp.id, getRecordUpdatedTs(bp) >= getRecordUpdatedTs(prev) ? { ...prev, ...bp } : { ...bp, ...prev });
+        }
+      });
       serverStore.supplierBankProfiles = Array.from(bankMap.values());
     }
 
@@ -1039,16 +1094,24 @@ app.post(['/api/sync', '/.netlify/functions/sync-data'], (req, res) => {
 
     if (Array.isArray(payload.vipCustomers) && payload.vipCustomers.length > 0) {
       const vcMap = new Map();
-      (serverStore.vipCustomers || []).forEach(c => {
+      const putVip = (c) => {
         if (!c?.id || delVipCust.has(c.id)) return;
         const cid = resolveServerVipId(c);
-        if (!delVipCust.has(cid)) vcMap.set(cid, { ...(vcMap.get(cid) || {}), ...c, id: cid });
-      });
-      payload.vipCustomers.forEach(c => {
-        if (!c?.id || delVipCust.has(c.id)) return;
-        const cid = resolveServerVipId(c);
-        if (!delVipCust.has(cid)) vcMap.set(cid, { ...(vcMap.get(cid) || {}), ...c, id: cid });
-      });
+        if (delVipCust.has(cid)) return;
+        const prev = vcMap.get(cid);
+        if (!prev) {
+          vcMap.set(cid, { ...c, id: cid });
+          return;
+        }
+        const prevTs = getRecordUpdatedTs(prev);
+        const nextTs = getRecordUpdatedTs(c);
+        const merged = nextTs >= prevTs
+          ? { ...prev, ...c, id: cid }
+          : { ...c, ...prev, id: cid };
+        vcMap.set(cid, merged);
+      };
+      (serverStore.vipCustomers || []).forEach(putVip);
+      payload.vipCustomers.forEach(putVip);
       serverStore.vipCustomers = Array.from(vcMap.values());
     } else {
       serverStore.vipCustomers = (serverStore.vipCustomers || []).filter(c => c?.id && !delVipCust.has(c.id));
@@ -1274,6 +1337,48 @@ app.delete('/api/clip/payment-intent/:id', async (req, res) => {
     return res.status(result.statusCode || 200).json(result.body);
   } catch (err) {
     return res.status(500).json({ error: 'CLIP_ERROR', message: err.message });
+  }
+});
+
+// 6. Endpoints Mercado Pago Point EXCLUSIVOS para Caja Rápida / Autocobro (N950 NCD600532942)
+app.get('/api/autocobro-mp/status', (_req, res) => {
+  const result = getAutocobroMercadoPagoStatus();
+  return res.status(result.statusCode || 200).json(result.body);
+});
+
+app.get('/api/autocobro-mp/diagnose', async (_req, res) => {
+  try {
+    const result = await diagnoseAutocobroMercadoPago();
+    return res.status(result.statusCode || 200).json(result.body);
+  } catch (err) {
+    return res.status(500).json({ error: 'AUTOCOBRO_MP_ERROR', message: err.message });
+  }
+});
+
+app.post('/api/autocobro-mp/payment-intent', async (req, res) => {
+  try {
+    const result = await createAutocobroPaymentIntent(req.body || {});
+    return res.status(result.statusCode || 200).json(result.body);
+  } catch (err) {
+    return res.status(500).json({ error: 'AUTOCOBRO_MP_ERROR', message: err.message });
+  }
+});
+
+app.post('/api/autocobro-mp/check-intent', async (req, res) => {
+  try {
+    const result = await checkAutocobroPaymentIntent(req.body || {});
+    return res.status(result.statusCode || 200).json(result.body);
+  } catch (err) {
+    return res.status(500).json({ error: 'AUTOCOBRO_MP_ERROR', message: err.message });
+  }
+});
+
+app.post('/api/autocobro-mp/cancel-intent', async (req, res) => {
+  try {
+    const result = await cancelAutocobroPaymentIntent(req.body || {});
+    return res.status(result.statusCode || 200).json(result.body);
+  } catch (err) {
+    return res.status(500).json({ error: 'AUTOCOBRO_MP_ERROR', message: err.message });
   }
 });
 

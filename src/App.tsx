@@ -966,7 +966,8 @@ export default function App() {
     const canonicalId = resolveCanonicalVipCustomerId(customer);
     const normalizedCustomer: VipCustomer = {
       ...customer,
-      id: canonicalId
+      id: canonicalId,
+      updatedAt: customer.updatedAt || new Date().toISOString()
     };
     if (customer.id && customer.id !== canonicalId) {
       markVipCustomerAsDeleted(customer.id);
