@@ -23,7 +23,8 @@ import {
   BakeryOrder,
   VipOrder,
   DriverCustomer,
-  ShiftCutRecord
+  ShiftCutRecord,
+  CashOutflowItem
 } from '../../types';
 import {
   formatLocalDate,
@@ -35,6 +36,7 @@ import {
 } from '../../utils/storage';
 import { CashVarianceQuickPanel } from './CashVarianceQuickPanel';
 import { AverageTicketStatsPanel } from './AverageTicketStatsPanel';
+import { OutflowsPayrollPanel } from './OutflowsPayrollPanel';
 import {
   extractTicketDate,
   extractOrderDate,
@@ -67,6 +69,7 @@ interface ExecutiveHistoryDashboardProps {
   vipOrders: VipOrder[];
   driverCustomers: DriverCustomer[];
   shiftCuts?: ShiftCutRecord[];
+  outflows?: CashOutflowItem[];
   selectedDate: string;
   periodMode: ExecutivePeriodMode;
   branchScope: ExecutiveBranchScope;
@@ -164,6 +167,7 @@ export const ExecutiveHistoryDashboard: React.FC<ExecutiveHistoryDashboardProps>
   vipOrders,
   driverCustomers,
   shiftCuts = [],
+  outflows = [],
   selectedDate,
   periodMode,
   branchScope,
@@ -304,6 +308,20 @@ export const ExecutiveHistoryDashboard: React.FC<ExecutiveHistoryDashboardProps>
     }
     return Array.from(map.values());
   }, [cloudMonthData, shiftCuts]);
+
+  // Combinar salidas de caja (local + nube del mes visible y semanas Lun–Lun adyacentes) sin duplicados
+  const mergedOutflows = useMemo(() => {
+    const map = new Map<string, CashOutflowItem>();
+    if (cloudMonthData?.outflows) {
+      for (const o of cloudMonthData.outflows) {
+        if (o && o.id) map.set(String(o.id), o);
+      }
+    }
+    for (const o of outflows) {
+      if (o && o.id) map.set(String(o.id), o);
+    }
+    return Array.from(map.values());
+  }, [cloudMonthData, outflows]);
 
   // Mapa rápido de hojas diarias de reparto desde Supabase (clave: `${date}_${shift}`)
   const cloudDeliverySheetMap = useMemo(() => {
@@ -1283,6 +1301,16 @@ export const ExecutiveHistoryDashboard: React.FC<ExecutiveHistoryDashboardProps>
             <div className="flex items-center gap-3">
               <button
                 type="button"
+                onClick={() => {
+                  const el = document.getElementById('outflows-payroll-panel');
+                  el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                }}
+                className="font-semibold text-rose-700 hover:text-rose-900 underline-offset-2 hover:underline cursor-pointer whitespace-nowrap"
+              >
+                Salidas (Lun–Lun)
+              </button>
+              <button
+                type="button"
                 onClick={() => onOpenDrawer(activeDrawer === 'cortes' ? null : 'cortes')}
                 className="font-semibold text-slate-700 hover:text-slate-900 underline-offset-2 hover:underline cursor-pointer whitespace-nowrap"
               >
@@ -1549,6 +1577,18 @@ export const ExecutiveHistoryDashboard: React.FC<ExecutiveHistoryDashboardProps>
         selectedDate={selectedDate}
         onSelectDate={handleCalendarDayClick}
         onPreviewShiftCut={onPreviewShiftCut}
+      />
+
+      {/* FILA 5: SALIDAS DE CAJA Y PRÉSTAMOS (POR DÍA, SEMANA LUNES A LUNES PARA PAGO DE MARTES, Y POR MES) */}
+      <OutflowsPayrollPanel
+        outflows={mergedOutflows}
+        shiftCuts={mergedShiftCuts}
+        branchScope={branchScope}
+        selectedDate={selectedDate}
+        viewYear={viewYear}
+        viewMonthIdx={viewMonthIdx}
+        onSelectDate={handleCalendarDayClick}
+        onStepMonth={handleStepMonth}
       />
 
       {/* BARRA INFERIOR DE CONSULTAS OPCIONALES (TICKETS HASTA ABAJO, COLAPSADOS POR DEFECTO) */}

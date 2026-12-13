@@ -1936,6 +1936,7 @@ export const SalesHistory: React.FC<SalesHistoryProps> = ({
         vipOrders={vipOrders}
         driverCustomers={driverCustomers}
         shiftCuts={savedShiftCuts}
+        outflows={savedOutflows}
         selectedDate={selectedDate}
         periodMode={executivePeriodMode}
         branchScope={branchFilter}
