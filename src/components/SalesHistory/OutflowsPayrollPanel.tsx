@@ -166,17 +166,15 @@ function detectLoanLike(concept: string, recipient: string, notes: string): bool
 }
 
 /**
- * Calcula la semana de nómina de Lunes a Lunes (8 días inclusivos: Lun → Lun) para pago en Martes.
- * - Miércoles..Domingo: inicia el Lunes de esa misma semana y cierra el siguiente Lunes (pago: Martes).
- * - Lunes: día de cierre antes del pago del Martes, por lo que muestra del Lunes anterior a este Lunes.
- * - Martes: día de pago, por lo que muestra la semana recién cerrada (Lunes anterior → Lunes de ayer).
+ * Calcula la semana de nómina de Miércoles a Martes (7 días inclusivos: Mié → Mar) para pago en Martes.
+ * - Miércoles (inicio de semana) hasta el Martes siguiente (cierre y día de pago).
  */
-export function getMondayToMondayPayrollWeek(
+export function getWednesdayToTuesdayPayrollWeek(
   anchorDateStr: string,
   offsetWeeks: number = 0
 ): {
-  startMonday: string;
-  endMonday: string;
+  startWednesday: string;
+  endTuesday: string;
   payTuesday: string;
   dates: string[];
 } {
@@ -185,32 +183,20 @@ export function getMondayToMondayPayrollWeek(
   const d = new Date(parseInt(p[0], 10), parseInt(p[1], 10) - 1, parseInt(p[2], 10), 12, 0, 0);
   const dow = d.getDay(); // 0=Dom, 1=Lun, 2=Mar, 3=Mié, 4=Jue, 5=Vie, 6=Sáb
 
-  let daysBackToStartMonday: number;
-  if (dow === 2) {
-    // Martes (día de pago): mostrar la semana recién concluida de Lunes a Lunes
-    daysBackToStartMonday = 8;
-  } else if (dow === 1) {
-    // Lunes (cierre de semana): mostrar del Lunes pasado a hoy Lunes
-    daysBackToStartMonday = 7;
-  } else if (dow === 0) {
-    // Domingo: 6 días atrás fue el Lunes
-    daysBackToStartMonday = 6;
-  } else {
-    // Mié(3)->2, Jue(4)->3, Vie(5)->4, Sáb(6)->5
-    daysBackToStartMonday = dow - 1;
-  }
+  // Mié(3)->0, Jue(4)->1, Vie(5)->2, Sáb(6)->3, Dom(0)->4, Lun(1)->5, Mar(2)->6
+  const daysBackToWednesday = (dow - 3 + 7) % 7;
 
-  const baseStart = shiftLocalDate(safeAnchor, -daysBackToStartMonday);
-  const startMonday = shiftLocalDate(baseStart, offsetWeeks * 7);
-  const endMonday = shiftLocalDate(startMonday, 7);
-  const payTuesday = shiftLocalDate(endMonday, 1);
+  const baseStart = shiftLocalDate(safeAnchor, -daysBackToWednesday);
+  const startWednesday = shiftLocalDate(baseStart, offsetWeeks * 7);
+  const endTuesday = shiftLocalDate(startWednesday, 6);
+  const payTuesday = endTuesday;
 
   const dates: string[] = [];
-  for (let i = 0; i <= 7; i++) {
-    dates.push(shiftLocalDate(startMonday, i));
+  for (let i = 0; i <= 6; i++) {
+    dates.push(shiftLocalDate(startWednesday, i));
   }
 
-  return { startMonday, endMonday, payTuesday, dates };
+  return { startWednesday, endTuesday, payTuesday, dates };
 }
 
 function extractOutflowDate(item: CashOutflowItem, fallbackDate?: string): string {
@@ -339,28 +325,28 @@ export const OutflowsPayrollPanel: React.FC<OutflowsPayrollPanelProps> = ({
     return result;
   }, [outflows, shiftCuts, branchScope]);
 
-  // Semana de nómina Lunes → Lunes activa
+  // Semana de nómina Miércoles → Martes activa
   const payrollWeek = useMemo(() => {
-    return getMondayToMondayPayrollWeek(selectedDate || todayStr, weekOffset);
+    return getWednesdayToTuesdayPayrollWeek(selectedDate || todayStr, weekOffset);
   }, [selectedDate, todayStr, weekOffset]);
 
   const monthPrefix = `${viewYear}-${String(viewMonthIdx + 1).padStart(2, '0')}`;
 
-  // Semanas Lunes → Lunes dentro del mes visible (para vista Mensual)
+  // Semanas Miércoles → Martes dentro del mes visible (para vista Mensual)
   const monthPayrollWeeks = useMemo(() => {
     const daysInMonth = new Date(viewYear, viewMonthIdx + 1, 0).getDate();
     const firstOfMonth = `${monthPrefix}-01`;
     const lastOfMonth = `${monthPrefix}-${String(daysInMonth).padStart(2, '0')}`;
 
-    // Buscar el primer lunes <= firstOfMonth
+    // Buscar el primer miércoles <= firstOfMonth
     const firstObj = new Date(viewYear, viewMonthIdx, 1, 12, 0, 0);
     const dow = firstObj.getDay(); // 0=Dom..6=Sáb
-    const backToMon = dow === 0 ? 6 : dow - 1;
-    let cursorMonday = shiftLocalDate(firstOfMonth, -backToMon);
+    const backToWed = (dow - 3 + 7) % 7;
+    let cursorWednesday = shiftLocalDate(firstOfMonth, -backToWed);
 
     const weeks: Array<{
-      startMonday: string;
-      endMonday: string;
+      startWednesday: string;
+      endTuesday: string;
       payTuesday: string;
       total: number;
       loanTotal: number;
@@ -368,32 +354,31 @@ export const OutflowsPayrollPanel: React.FC<OutflowsPayrollPanelProps> = ({
     }> = [];
 
     for (let i = 0; i < 6; i++) {
-      const endMonday = shiftLocalDate(cursorMonday, 7);
-      if (cursorMonday > lastOfMonth) break;
-      const payTuesday = shiftLocalDate(endMonday, 1);
+      const endTuesday = shiftLocalDate(cursorWednesday, 6);
+      if (cursorWednesday > lastOfMonth) break;
 
       const inWeek = allNormalizedOutflows.filter(
-        (o) => o.date >= cursorMonday && o.date <= endMonday
+        (o) => o.date >= cursorWednesday && o.date <= endTuesday
       );
       const total = inWeek.reduce((s, o) => s + o.amount, 0);
       const loanTotal = inWeek.filter((o) => o.isLoanLike).reduce((s, o) => s + o.amount, 0);
 
       weeks.push({
-        startMonday: cursorMonday,
-        endMonday,
-        payTuesday,
+        startWednesday: cursorWednesday,
+        endTuesday,
+        payTuesday: endTuesday,
         total,
         loanTotal,
         count: inWeek.length
       });
 
-      cursorMonday = endMonday;
+      cursorWednesday = shiftLocalDate(cursorWednesday, 7);
     }
 
     return weeks;
   }, [viewYear, viewMonthIdx, monthPrefix, allNormalizedOutflows]);
 
-  // Filtrar salidas por el período activo (Día / Semana Lun–Lun / Mes)
+  // Filtrar salidas por el período activo (Día / Semana Mié–Mar / Mes)
   const periodOutflows = useMemo(() => {
     if (periodTab === 'dia') {
       const target = selectedDate || todayStr;
@@ -401,13 +386,13 @@ export const OutflowsPayrollPanel: React.FC<OutflowsPayrollPanelProps> = ({
     }
     if (periodTab === 'semana') {
       return allNormalizedOutflows.filter(
-        (o) => o.date >= payrollWeek.startMonday && o.date <= payrollWeek.endMonday
+        (o) => o.date >= payrollWeek.startWednesday && o.date <= payrollWeek.endTuesday
       );
     }
     return allNormalizedOutflows.filter((o) => o.date.startsWith(monthPrefix));
   }, [allNormalizedOutflows, periodTab, selectedDate, todayStr, payrollWeek, monthPrefix]);
 
-  // Totales por cada uno de los 8 días de la semana Lun → Lun (para la barra de días)
+  // Totales por cada uno de los 7 días de la semana Mié → Mar (para la barra de días)
   const weekDaysBreakdown = useMemo(() => {
     return payrollWeek.dates.map((dateStr, idx) => {
       const list = periodTab === 'semana'
@@ -420,8 +405,8 @@ export const OutflowsPayrollPanel: React.FC<OutflowsPayrollPanelProps> = ({
         weekday,
         dayNum,
         monthShort,
-        isClosingMonday: idx === 7,
-        isOpeningMonday: idx === 0,
+        isOpeningWednesday: idx === 0,
+        isClosingTuesday: idx === 6,
         count: list.length,
         total
       };
@@ -469,6 +454,9 @@ export const OutflowsPayrollPanel: React.FC<OutflowsPayrollPanelProps> = ({
         cur.dates.push(o.date);
       }
     }
+    for (const p of map.values()) {
+      p.dates.sort((a, b) => a.localeCompare(b));
+    }
     return Array.from(map.values()).sort((a, b) => b.total - a.total || b.count - a.count);
   }, [filteredByTypeAndSearch]);
 
@@ -498,18 +486,16 @@ export const OutflowsPayrollPanel: React.FC<OutflowsPayrollPanelProps> = ({
       return `Día: ${formatDateWithWeekday(selectedDate || todayStr)}`;
     }
     if (periodTab === 'semana') {
-      return `Semana Lun → Lun: ${formatDateWithWeekday(payrollWeek.startMonday)} al ${formatDateWithWeekday(payrollWeek.endMonday)}`;
+      return `Semana Mié → Mar: ${formatDateWithWeekday(payrollWeek.startWednesday)} al ${formatDateWithWeekday(payrollWeek.endTuesday)}`;
     }
     return `Mes: ${MONTH_NAMES_ES[viewMonthIdx]} ${viewYear}`;
   }, [periodTab, selectedDate, todayStr, payrollWeek, viewMonthIdx, viewYear]);
 
-  const handleJumpToPayrollWeek = (targetStartMonday: string) => {
-    // Calcular el desplazamiento desde el lunes base actual o seleccionar el miércoles de esa semana
-    const midWeekDate = shiftLocalDate(targetStartMonday, 2); // Miércoles de esa semana → ancla exacto a targetStartMonday
+  const handleJumpToPayrollWeek = (targetStartWednesday: string) => {
     setWeekOffset(0);
     setSelectedDayInWeek(null);
     setSelectedPersonKey(null);
-    if (onSelectDate) onSelectDate(midWeekDate);
+    if (onSelectDate) onSelectDate(targetStartWednesday);
     setPeriodTab('semana');
   };
 
@@ -525,7 +511,8 @@ export const OutflowsPayrollPanel: React.FC<OutflowsPayrollPanelProps> = ({
     if (personSummaries.length > 0) {
       lines.push('RESUMEN PARA DESCUENTO POR PERSONA / CONCEPTO:');
       for (const p of personSummaries) {
-        lines.push(`• ${p.personDisplay}: -${formatMoney(p.total)} (${p.count} salida${p.count === 1 ? '' : 's'})`);
+        const datesList = p.dates.map(formatDateWithWeekday).join(', ');
+        lines.push(`• ${p.personDisplay}: -${formatMoney(p.total)} (${p.count} salida${p.count === 1 ? '' : 's'} · ${datesList})`);
       }
       lines.push('');
     }
@@ -575,7 +562,7 @@ export const OutflowsPayrollPanel: React.FC<OutflowsPayrollPanelProps> = ({
       periodTab === 'dia'
         ? selectedDate || todayStr
         : periodTab === 'semana'
-        ? `lun_${payrollWeek.startMonday}_a_lun_${payrollWeek.endMonday}`
+        ? `mie_${payrollWeek.startWednesday}_a_mar_${payrollWeek.endTuesday}`
         : monthPrefix;
     a.download = `salidas_caja_${slug}.csv`;
     a.click();
@@ -612,11 +599,11 @@ export const OutflowsPayrollPanel: React.FC<OutflowsPayrollPanelProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {/* Selector Por Día / Por Semana (Lun→Lun) / Por Mes */}
+          {/* Selector Por Día / Por Semana (Mié→Mar) / Por Mes */}
           <div className="inline-flex items-center bg-slate-100 p-0.5 rounded-lg">
             {([
               { id: 'dia', label: 'Por Día' },
-              { id: 'semana', label: 'Semana (Lun–Lun)' },
+              { id: 'semana', label: 'Semana (Mié–Mar)' },
               { id: 'mes', label: 'Por Mes' }
             ] as const).map((tab) => (
               <button
@@ -727,7 +714,7 @@ export const OutflowsPayrollPanel: React.FC<OutflowsPayrollPanelProps> = ({
               <div className="px-2.5 py-1 bg-white border border-slate-200 rounded-lg text-xs font-semibold text-slate-900 flex items-center gap-1.5">
                 <Calendar className="w-3.5 h-3.5 text-rose-600" />
                 <span>
-                  {formatDateWithWeekday(payrollWeek.startMonday)} → {formatDateWithWeekday(payrollWeek.endMonday)}
+                  {formatDateWithWeekday(payrollWeek.startWednesday)} → {formatDateWithWeekday(payrollWeek.endTuesday)}
                 </span>
               </div>
               <button
@@ -805,9 +792,9 @@ export const OutflowsPayrollPanel: React.FC<OutflowsPayrollPanelProps> = ({
         </div>
       </div>
 
-      {/* TIRA DE 8 DÍAS (LUN → MAR → MIÉ → JUE → VIE → SÁB → DOM → LUN) EN VISTA SEMANAL */}
+      {/* TIRA DE 7 DÍAS (MIÉ → JUE → VIE → SÁB → DOM → LUN → MAR) EN VISTA SEMANAL */}
       {periodTab === 'semana' && (
-        <div className="grid grid-cols-4 sm:grid-cols-8 gap-1.5">
+        <div className="grid grid-cols-4 sm:grid-cols-7 gap-1.5">
           {weekDaysBreakdown.map((day) => {
             const isSelected = selectedDayInWeek === day.date;
             const isToday = day.date === todayStr;
@@ -830,7 +817,7 @@ export const OutflowsPayrollPanel: React.FC<OutflowsPayrollPanelProps> = ({
                     className={`text-[10px] font-bold uppercase ${
                       isSelected
                         ? 'text-slate-300'
-                        : day.isOpeningMonday || day.isClosingMonday
+                        : day.isOpeningWednesday || day.isClosingTuesday
                         ? 'text-rose-700'
                         : 'text-slate-500'
                     }`}
@@ -871,19 +858,19 @@ export const OutflowsPayrollPanel: React.FC<OutflowsPayrollPanelProps> = ({
         </div>
       )}
 
-      {/* BLOQUES SEMANALES LUNES → LUNES DEL MES (EN VISTA POR MES) */}
+      {/* BLOQUES SEMANALES MIÉRCOLES → MARTES DEL MES (EN VISTA POR MES) */}
       {periodTab === 'mes' && monthPayrollWeeks.length > 0 && (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2">
           {monthPayrollWeeks.map((w) => (
             <button
-              key={w.startMonday}
+              key={w.startWednesday}
               type="button"
-              onClick={() => handleJumpToPayrollWeek(w.startMonday)}
+              onClick={() => handleJumpToPayrollWeek(w.startWednesday)}
               className="rounded-xl border border-slate-200 bg-slate-50/70 hover:bg-amber-50/70 hover:border-amber-300 px-3 py-2 text-left transition-colors cursor-pointer"
-              title="Clic para abrir el desglose de esta semana Lunes a Lunes"
+              title="Clic para abrir el desglose de esta semana Miércoles a Martes"
             >
               <div className="text-[11px] font-bold text-slate-800">
-                {formatDateWithWeekday(w.startMonday)} → {formatDateWithWeekday(w.endMonday)}
+                {formatDateWithWeekday(w.startWednesday)} → {formatDateWithWeekday(w.endTuesday)}
               </div>
               <div className="text-[10px] text-amber-800 font-medium mt-0.5">
                 Pago: {formatDateWithWeekday(w.payTuesday)}
@@ -1008,6 +995,11 @@ export const OutflowsPayrollPanel: React.FC<OutflowsPayrollPanelProps> = ({
             <div className="divide-y divide-slate-100 max-h-[340px] overflow-y-auto">
               {personSummaries.map((person) => {
                 const isSelected = selectedPersonKey === person.personKey;
+                const formattedDates = person.dates.map(formatDateWithWeekday);
+                const datesLabel =
+                  formattedDates.length <= 3
+                    ? formattedDates.join(', ')
+                    : `${formattedDates.slice(0, 3).join(', ')} +${formattedDates.length - 3} más`;
                 return (
                   <button
                     key={person.personKey}
@@ -1016,6 +1008,7 @@ export const OutflowsPayrollPanel: React.FC<OutflowsPayrollPanelProps> = ({
                     className={`w-full px-3 py-2 text-left flex items-center justify-between gap-2 transition-colors cursor-pointer ${
                       isSelected ? 'bg-amber-50' : 'hover:bg-slate-50'
                     }`}
+                    title={formattedDates.join(' · ')}
                   >
                     <div className="min-w-0">
                       <div className="flex items-center gap-1.5">
@@ -1028,8 +1021,12 @@ export const OutflowsPayrollPanel: React.FC<OutflowsPayrollPanelProps> = ({
                           </span>
                         )}
                       </div>
-                      <div className="text-[10.5px] text-slate-500 mt-0.5">
-                        {person.count} salida{person.count === 1 ? '' : 's'} · {person.dates.length} día{person.dates.length === 1 ? '' : 's'}
+                      <div className="text-[10.5px] text-slate-500 mt-0.5 flex flex-wrap items-center gap-x-1">
+                        <span>
+                          {person.count} salida{person.count === 1 ? '' : 's'}
+                        </span>
+                        <span>·</span>
+                        <span className="font-semibold text-slate-700">{datesLabel}</span>
                       </div>
                     </div>
                     <div className="text-xs font-bold text-rose-700 tabular-nums shrink-0">

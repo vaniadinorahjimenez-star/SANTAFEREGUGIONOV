@@ -1307,7 +1307,7 @@ export const ExecutiveHistoryDashboard: React.FC<ExecutiveHistoryDashboardProps>
                 }}
                 className="font-semibold text-rose-700 hover:text-rose-900 underline-offset-2 hover:underline cursor-pointer whitespace-nowrap"
               >
-                Salidas (Lun–Lun)
+                Salidas (Mié–Mar)
               </button>
               <button
                 type="button"
