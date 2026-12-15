@@ -1762,6 +1762,10 @@ export async function saveDriverSettlementToSupabase(settlement: DriverDaySettle
     driverId: settlement.driverId,
     ...(settlement.shift ? { shift: settlement.shift } : {}),
     settled: Boolean(settlement.settled),
+    ...(typeof settlement.hasMismatch === 'boolean' ? { hasMismatch: settlement.hasMismatch } : {}),
+    ...(settlement.deliveredAmount !== undefined ? { deliveredAmount: settlement.deliveredAmount } : {}),
+    ...(typeof settlement.comment === 'string' ? { comment: settlement.comment } : {}),
+    ...(settlement.clientIssues ? { clientIssues: settlement.clientIssues } : {}),
     updatedAt: settlement.updatedAt || new Date().toISOString(),
   });
 }

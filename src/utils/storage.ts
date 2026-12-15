@@ -21,6 +21,7 @@ import {
   DeliveryRunMetadata,
   DeliveryShift,
   DriverDaySettlement,
+  DeliveryClientIssue,
   DeliveryClientBreadItem
 } from '../types';
 import { REAL_BAKERY_CATALOG, CatalogBreadItem } from '../data/bakeryCatalog';
@@ -3683,6 +3684,54 @@ export function saveDriverSettlements(settlements: DriverDaySettlement[]): void 
   }
 }
 
+function normalizeDriverSettlementRecord(s: DriverDaySettlement): DriverDaySettlement {
+  const normalized: DriverDaySettlement = {
+    id: s.id,
+    date: s.date,
+    driverId: s.driverId,
+    ...(s.shift ? { shift: s.shift } : {}),
+    settled: Boolean(s.settled),
+    updatedAt: s.updatedAt || new Date().toISOString()
+  };
+  if (typeof s.hasMismatch === 'boolean') {
+    normalized.hasMismatch = s.hasMismatch;
+  }
+  if (s.deliveredAmount !== undefined && s.deliveredAmount !== null && Number.isFinite(Number(s.deliveredAmount))) {
+    normalized.deliveredAmount = Number(s.deliveredAmount);
+  } else if (s.deliveredAmount === null) {
+    normalized.deliveredAmount = null;
+  }
+  if (typeof s.comment === 'string') {
+    normalized.comment = s.comment;
+  }
+  if (s.clientIssues && typeof s.clientIssues === 'object' && !Array.isArray(s.clientIssues)) {
+    const cleanIssues: Record<string, DeliveryClientIssue> = {};
+    for (const [key, issue] of Object.entries(s.clientIssues)) {
+      if (!issue || typeof issue !== 'object') continue;
+      const comment = typeof issue.comment === 'string' ? issue.comment : '';
+      const mismatch = Boolean(issue.mismatch);
+      const hasActual = issue.actualAmount !== undefined && issue.actualAmount !== null && Number.isFinite(Number(issue.actualAmount));
+      if (!mismatch && !comment.trim() && !hasActual) continue;
+      cleanIssues[key] = {
+        runKey: String(issue.runKey || key),
+        clientId: String(issue.clientId || key.split('__run_')[0] || ''),
+        clientName: String(issue.clientName || ''),
+        mismatch,
+        comment,
+        ...(issue.expectedAmount !== undefined && Number.isFinite(Number(issue.expectedAmount))
+          ? { expectedAmount: Number(issue.expectedAmount) }
+          : {}),
+        ...(hasActual ? { actualAmount: Number(issue.actualAmount) } : {}),
+        updatedAt: issue.updatedAt || normalized.updatedAt
+      };
+    }
+    if (Object.keys(cleanIssues).length > 0) {
+      normalized.clientIssues = cleanIssues;
+    }
+  }
+  return normalized;
+}
+
 export function mergeDriverSettlements(
   existing: DriverDaySettlement[],
   incoming: DriverDaySettlement[]
@@ -3690,7 +3739,7 @@ export function mergeDriverSettlements(
   const map = new Map<string, DriverDaySettlement>();
   for (const s of existing || []) {
     if (s?.id && s?.date && (s.driverId === 'osvaldo' || s.driverId === 'simon')) {
-      map.set(s.id, s);
+      map.set(s.id, normalizeDriverSettlementRecord(s));
     }
   }
   for (const s of incoming || []) {
@@ -3699,14 +3748,7 @@ export function mergeDriverSettlements(
       const prevTs = prev?.updatedAt ? new Date(prev.updatedAt).getTime() : 0;
       const incTs = s.updatedAt ? new Date(s.updatedAt).getTime() : 0;
       if (!prev || incTs >= prevTs) {
-        map.set(s.id, {
-          id: s.id,
-          date: s.date,
-          driverId: s.driverId,
-          ...(s.shift ? { shift: s.shift } : {}),
-          settled: Boolean(s.settled),
-          updatedAt: s.updatedAt || new Date().toISOString()
-        });
+        map.set(s.id, normalizeDriverSettlementRecord(s));
       }
     }
   }
@@ -3720,15 +3762,17 @@ export function setDriverDaySettlementLocal(
   settled: boolean
 ): DriverDaySettlement {
   const id = `${date}_${driverId}_${shift}`;
-  const item: DriverDaySettlement = {
+  const current = loadDriverSettlements();
+  const prev = current.find(s => s.id === id);
+  const item: DriverDaySettlement = normalizeDriverSettlementRecord({
+    ...(prev || {}),
     id,
     date,
     driverId,
     shift,
     settled,
     updatedAt: new Date().toISOString()
-  };
-  const current = loadDriverSettlements();
+  });
   const merged = mergeDriverSettlements(current, [item]);
   saveDriverSettlements(merged);
   if (typeof window !== 'undefined') {
@@ -3736,4 +3780,102 @@ export function setDriverDaySettlementLocal(
   }
   return item;
 }
+
+export function updateDriverDaySettlementDetailsLocal(
+  date: string,
+  driverId: 'osvaldo' | 'simon',
+  shift: DeliveryShift,
+  patch: {
+    settled?: boolean;
+    hasMismatch?: boolean;
+    deliveredAmount?: number | null;
+    comment?: string;
+    clientIssueUpdate?: {
+      runKey: string;
+      issue: DeliveryClientIssue | null;
+    };
+  }
+): DriverDaySettlement {
+  const id = `${date}_${driverId}_${shift}`;
+  const current = loadDriverSettlements();
+  const prev = current.find(s => s.id === id);
+  const nextClientIssues: Record<string, DeliveryClientIssue> = { ...(prev?.clientIssues || {}) };
+
+  if (patch.clientIssueUpdate) {
+    const { runKey, issue } = patch.clientIssueUpdate;
+    if (!issue || (!issue.mismatch && !issue.comment.trim() && (issue.actualAmount === undefined || issue.actualAmount === null))) {
+      delete nextClientIssues[runKey];
+    } else {
+      nextClientIssues[runKey] = {
+        ...issue,
+        runKey,
+        updatedAt: new Date().toISOString()
+      };
+    }
+  }
+
+  const item: DriverDaySettlement = normalizeDriverSettlementRecord({
+    id,
+    date,
+    driverId,
+    shift,
+    settled: patch.settled !== undefined ? patch.settled : Boolean(prev?.settled),
+    hasMismatch: patch.hasMismatch !== undefined ? patch.hasMismatch : prev?.hasMismatch,
+    deliveredAmount: patch.deliveredAmount !== undefined ? patch.deliveredAmount : prev?.deliveredAmount,
+    comment: patch.comment !== undefined ? patch.comment : prev?.comment,
+    clientIssues: Object.keys(nextClientIssues).length > 0 ? nextClientIssues : undefined,
+    updatedAt: new Date().toISOString()
+  });
+
+  const merged = mergeDriverSettlements(current, [item]);
+  saveDriverSettlements(merged);
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new Event('driverSettlementsUpdated'));
+  }
+  return item;
+}
+
+export function evaluateDriverShiftMismatch(
+  settlement: DriverDaySettlement | undefined,
+  expectedAmount: number
+): {
+  hasMismatch: boolean;
+  amountDiff: number | null;
+  hasAmountMismatch: boolean;
+  mismatchedClients: DeliveryClientIssue[];
+  commentedClients: DeliveryClientIssue[];
+  hasAnyComment: boolean;
+} {
+  const delivered =
+    settlement && settlement.deliveredAmount !== undefined && settlement.deliveredAmount !== null && Number.isFinite(Number(settlement.deliveredAmount))
+      ? Number(settlement.deliveredAmount)
+      : null;
+  const amountDiff = delivered !== null ? delivered - expectedAmount : null;
+  const hasAmountMismatch = amountDiff !== null && Math.abs(amountDiff) >= 0.01;
+  const issuesList = Object.values(settlement?.clientIssues || {});
+  const mismatchedClients = issuesList.filter(i => {
+    if (i.mismatch) return true;
+    if (
+      i.actualAmount !== undefined &&
+      i.expectedAmount !== undefined &&
+      Math.abs(Number(i.actualAmount) - Number(i.expectedAmount)) >= 0.01
+    ) {
+      return true;
+    }
+    return false;
+  });
+  const commentedClients = issuesList.filter(i => Boolean(i.comment && i.comment.trim().length > 0));
+  const hasShiftComment = Boolean(settlement?.comment && settlement.comment.trim().length > 0);
+  const hasMismatch = Boolean(settlement?.hasMismatch) || hasAmountMismatch || mismatchedClients.length > 0;
+  const hasAnyComment = hasShiftComment || commentedClients.length > 0;
+  return {
+    hasMismatch,
+    amountDiff,
+    hasAmountMismatch,
+    mismatchedClients,
+    commentedClients,
+    hasAnyComment
+  };
+}
+
 

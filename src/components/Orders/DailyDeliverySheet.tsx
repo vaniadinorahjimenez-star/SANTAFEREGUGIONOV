@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { DriverCustomer, Settings, DeliveryClientBreadItem, SaleTicket, TicketItem, DeliveryRunMetadata, DeliveryShift, BakeryOrder } from '../../types';
+import { DriverCustomer, Settings, DeliveryClientBreadItem, SaleTicket, TicketItem, DeliveryRunMetadata, DeliveryShift, BakeryOrder, DriverDaySettlement, DeliveryClientIssue } from '../../types';
 import { 
   Truck, 
   Calendar, 
@@ -14,6 +14,7 @@ import {
   X, 
   DollarSign, 
   AlertCircle,
+  AlertTriangle,
   FileSpreadsheet,
   RefreshCw,
   Wifi,
@@ -25,6 +26,8 @@ import {
   ChevronDown,
   ChevronUp,
   MessageCircle,
+  MessageSquare,
+  Save,
   BarChart2
 } from 'lucide-react';
 import { playBeep, playCashSound } from '../../utils/audio';
@@ -38,6 +41,9 @@ import {
   saveTickets,
   loadTickets,
   loadDrivers,
+  loadDriverSettlements,
+  updateDriverDaySettlementDetailsLocal,
+  evaluateDriverShiftMismatch,
   mergeTickets,
   mergeDailyDeliverySheets,
   markDeliveryAsDeleted,
@@ -68,7 +74,7 @@ import {
   saveDriverCustomerToFirestore,
   deleteDriverCustomerFromFirestore
 } from '../../services/firebase';
-import { broadcastDailyDeliveryPusher, syncWithCloud, notifyCloudDeletion, syncDailyDeliveriesFromCloud } from '../../services/cloudSyncService';
+import { broadcastDailyDeliveryPusher, syncWithCloud, notifyCloudDeletion, syncDailyDeliveriesFromCloud, saveDriverSettlementToCloud, onCloudSyncUpdated } from '../../services/cloudSyncService';
 import { DeliveryComparisonChart } from './DeliveryComparisonChart';
 import { DriverTotalsSummaryPanel } from './DriverTotalsSummaryPanel';
 
@@ -136,15 +142,231 @@ export const DailyDeliverySheet: React.FC<DailyDeliverySheetProps> = ({
 
   // Filtro de repartidor: 'todos' | 'osvaldo' | 'simon'
   const [driverFilter, setDriverFilter] = useState<'todos' | 'osvaldo' | 'simon'>('todos');
-  // Filtro de captura: 'todos' | 'pendientes' | 'cargados'
-  const [completionFilter, setCompletionFilter] = useState<'todos' | 'pendientes' | 'cargados'>('todos');
+  // Filtro de captura: 'todos' | 'pendientes' | 'cargados' | 'no_coincide'
+  const [completionFilter, setCompletionFilter] = useState<'todos' | 'pendientes' | 'cargados' | 'no_coincide'>('todos');
   // Filtro de repartidor para la lista cotejo: 'todos' | 'osvaldo' | 'simon'
   const [checklistDriverFilter, setChecklistDriverFilter] = useState<'todos' | 'osvaldo' | 'simon'>('todos');
+  const [checklistOnlyMismatches, setChecklistOnlyMismatches] = useState<boolean>(false);
   const [searchQuery, setSearchQuery] = useState<string>('');
   // Vista dual dividida (anti-scroll), tabla ancha o gráfica comparativa de choferes
   const [viewLayout, setViewLayout] = useState<'dual_cotejo' | 'tabla_excel' | 'grafica_estadisticas'>('dual_cotejo');
   // Clientes con variedad de panes expandidos (para que las filas se mantengan delgadas y sobrias por defecto)
   const [expandedClients, setExpandedClients] = useState<Record<string, boolean>>({});
+
+  // Estado de liquidaciones, comentarios y control de diferencias ("No coincide") sincronizado en vivo
+  const [settlementRecordsMap, setSettlementRecordsMap] = useState<Record<string, DriverDaySettlement>>(() => {
+    const map: Record<string, DriverDaySettlement> = {};
+    loadDriverSettlements().forEach(s => {
+      if (s?.id) map[s.id] = s;
+    });
+    return map;
+  });
+
+  // Borradores del apartado de comentarios y monto real entregado por repartidor en el turno activo
+  const [driverCommentDrafts, setDriverCommentDrafts] = useState<Record<'osvaldo' | 'simon', string>>({
+    osvaldo: '',
+    simon: ''
+  });
+  const [driverDeliveredDrafts, setDriverDeliveredDrafts] = useState<Record<'osvaldo' | 'simon', string>>({
+    osvaldo: '',
+    simon: ''
+  });
+
+  // Modal rápido para comentar o marcar "No coincide" en una entrega/cliente específico
+  const [editingClientIssue, setEditingClientIssue] = useState<{
+    driverId: 'osvaldo' | 'simon';
+    clientId: string;
+    clientName: string;
+    runKey: string;
+    expectedAmount: number;
+    mismatch: boolean;
+    actualAmountText: string;
+    comment: string;
+  } | null>(null);
+
+  const commentsSectionRef = React.useRef<HTMLDivElement | null>(null);
+
+  const refreshSettlementRecords = React.useCallback(() => {
+    const map: Record<string, DriverDaySettlement> = {};
+    loadDriverSettlements().forEach(s => {
+      if (s?.id) map[s.id] = s;
+    });
+    setSettlementRecordsMap(map);
+  }, []);
+
+  useEffect(() => {
+    const unsubCloud = onCloudSyncUpdated(() => refreshSettlementRecords());
+    window.addEventListener('driverSettlementsUpdated', refreshSettlementRecords);
+    window.addEventListener('storage', refreshSettlementRecords);
+    return () => {
+      unsubCloud();
+      window.removeEventListener('driverSettlementsUpdated', refreshSettlementRecords);
+      window.removeEventListener('storage', refreshSettlementRecords);
+    };
+  }, [refreshSettlementRecords]);
+
+  // Sincronizar borradores de comentarios/monto real cuando cambia fecha, turno o llega actualización remota
+  const osvaldoShiftSettlement = settlementRecordsMap[`${selectedDate}_osvaldo_${deliveryShift}`];
+  const simonShiftSettlement = settlementRecordsMap[`${selectedDate}_simon_${deliveryShift}`];
+
+  useEffect(() => {
+    setDriverCommentDrafts({
+      osvaldo: osvaldoShiftSettlement?.comment || '',
+      simon: simonShiftSettlement?.comment || ''
+    });
+    setDriverDeliveredDrafts({
+      osvaldo:
+        osvaldoShiftSettlement?.deliveredAmount !== undefined && osvaldoShiftSettlement?.deliveredAmount !== null
+          ? String(osvaldoShiftSettlement.deliveredAmount)
+          : '',
+      simon:
+        simonShiftSettlement?.deliveredAmount !== undefined && simonShiftSettlement?.deliveredAmount !== null
+          ? String(simonShiftSettlement.deliveredAmount)
+          : ''
+    });
+  }, [
+    selectedDate,
+    deliveryShift,
+    osvaldoShiftSettlement?.updatedAt,
+    simonShiftSettlement?.updatedAt
+  ]);
+
+  const getClientIssueForRun = (driverId: 'osvaldo' | 'simon', runKey: string): DeliveryClientIssue | undefined => {
+    const rec = driverId === 'osvaldo' ? osvaldoShiftSettlement : simonShiftSettlement;
+    return rec?.clientIssues?.[runKey];
+  };
+
+  const isClientRunMismatch = (
+    issue: DeliveryClientIssue | undefined,
+    expectedAmount: number
+  ): { isMismatch: boolean; diff: number | null } => {
+    if (!issue) return { isMismatch: false, diff: null };
+    const hasActual = issue.actualAmount !== undefined && issue.actualAmount !== null && Number.isFinite(Number(issue.actualAmount));
+    const diff = hasActual ? Number(issue.actualAmount) - expectedAmount : null;
+    const amountDiffers = diff !== null && Math.abs(diff) >= 0.01;
+    return {
+      isMismatch: Boolean(issue.mismatch) || amountDiffers,
+      diff
+    };
+  };
+
+  const handleOpenClientIssueModal = (
+    client: DriverCustomer,
+    runKey: string,
+    expectedAmount: number,
+    deliveryNumber: number = 1
+  ) => {
+    if (client.driverId !== 'osvaldo' && client.driverId !== 'simon') return;
+    playBeep(680, 'sine', 0.03);
+    const existing = getClientIssueForRun(client.driverId, runKey);
+    const displayName = deliveryNumber > 1 ? `${client.name} (Vuelta #${deliveryNumber})` : client.name;
+    setEditingClientIssue({
+      driverId: client.driverId,
+      clientId: client.id,
+      clientName: displayName,
+      runKey,
+      expectedAmount,
+      mismatch: Boolean(existing?.mismatch),
+      actualAmountText:
+        existing?.actualAmount !== undefined && existing?.actualAmount !== null
+          ? String(existing.actualAmount)
+          : '',
+      comment: existing?.comment || ''
+    });
+  };
+
+  const handleSaveClientIssue = () => {
+    if (!editingClientIssue) return;
+    const rawActual = editingClientIssue.actualAmountText.trim();
+    const parsedActual = rawActual !== '' ? parseFloat(rawActual) : undefined;
+    const hasValidActual = parsedActual !== undefined && Number.isFinite(parsedActual) && parsedActual >= 0;
+    const amountDiffers = hasValidActual && Math.abs(parsedActual - editingClientIssue.expectedAmount) >= 0.01;
+    const finalMismatch = editingClientIssue.mismatch || amountDiffers;
+    const cleanComment = editingClientIssue.comment.trim();
+
+    const issuePayload: DeliveryClientIssue | null =
+      !finalMismatch && !cleanComment && !hasValidActual
+        ? null
+        : {
+            runKey: editingClientIssue.runKey,
+            clientId: editingClientIssue.clientId,
+            clientName: editingClientIssue.clientName,
+            mismatch: finalMismatch,
+            comment: cleanComment,
+            expectedAmount: editingClientIssue.expectedAmount,
+            ...(hasValidActual ? { actualAmount: parsedActual } : {}),
+            updatedAt: new Date().toISOString()
+          };
+
+    const updatedRecord = updateDriverDaySettlementDetailsLocal(
+      selectedDate,
+      editingClientIssue.driverId,
+      deliveryShift,
+      {
+        clientIssueUpdate: {
+          runKey: editingClientIssue.runKey,
+          issue: issuePayload
+        }
+      }
+    );
+    setSettlementRecordsMap(prev => ({ ...prev, [updatedRecord.id]: updatedRecord }));
+    saveDriverSettlementToCloud(updatedRecord).catch(() => {});
+    playBeep(finalMismatch ? 500 : 760, 'sine', 0.04);
+    setEditingClientIssue(null);
+    showToast(
+      finalMismatch
+        ? `🔴 Marcado como "No coincide" con comentario: ${editingClientIssue.clientName}`
+        : cleanComment
+        ? `💬 Comentario guardado para ${editingClientIssue.clientName}`
+        : `✅ Registro limpiado para ${editingClientIssue.clientName}`
+    );
+  };
+
+  const handleClearClientIssue = (driverId: 'osvaldo' | 'simon', runKey: string, clientName: string) => {
+    const updatedRecord = updateDriverDaySettlementDetailsLocal(selectedDate, driverId, deliveryShift, {
+      clientIssueUpdate: { runKey, issue: null }
+    });
+    setSettlementRecordsMap(prev => ({ ...prev, [updatedRecord.id]: updatedRecord }));
+    saveDriverSettlementToCloud(updatedRecord).catch(() => {});
+    playBeep(700, 'sine', 0.03);
+    showToast(`✅ Marca/comentario eliminado de ${clientName}`);
+  };
+
+  const handleSaveDriverShiftReview = (
+    driverId: 'osvaldo' | 'simon',
+    overrides?: { hasMismatch?: boolean; deliveredText?: string; commentText?: string }
+  ) => {
+    const expectedAmt = driverId === 'osvaldo' ? osvaldoTotals.amount : simonTotals.amount;
+    const deliveredText = overrides?.deliveredText !== undefined ? overrides.deliveredText : driverDeliveredDrafts[driverId];
+    const commentText = overrides?.commentText !== undefined ? overrides.commentText : driverCommentDrafts[driverId];
+    const trimmedDel = deliveredText.trim();
+    const parsedDel = trimmedDel !== '' ? parseFloat(trimmedDel) : null;
+    const deliveredAmount = parsedDel !== null && Number.isFinite(parsedDel) && parsedDel >= 0 ? parsedDel : null;
+    const currentRec = driverId === 'osvaldo' ? osvaldoShiftSettlement : simonShiftSettlement;
+
+    const autoAmountMismatch = deliveredAmount !== null && Math.abs(deliveredAmount - expectedAmt) >= 0.01;
+    const nextMismatch =
+      overrides?.hasMismatch !== undefined
+        ? overrides.hasMismatch
+        : deliveredAmount !== null
+        ? autoAmountMismatch
+        : Boolean(currentRec?.hasMismatch);
+
+    const updatedRecord = updateDriverDaySettlementDetailsLocal(selectedDate, driverId, deliveryShift, {
+      hasMismatch: nextMismatch,
+      deliveredAmount,
+      comment: commentText
+    });
+    setSettlementRecordsMap(prev => ({ ...prev, [updatedRecord.id]: updatedRecord }));
+    saveDriverSettlementToCloud(updatedRecord).catch(() => {});
+    playBeep(nextMismatch ? 500 : 760, 'sine', 0.03);
+    const driverLabel = driverId === 'osvaldo' ? 'Osvaldo' : 'Simón';
+    showToast(
+      nextMismatch
+        ? `🔴 Diferencia y comentario guardados para ${driverLabel}`
+        : `💬 Comentario y cuadre guardados para ${driverLabel}`
+    );
+  };
 
   const toggleExpandClient = (clientId: string) => {
     setExpandedClients(prev => ({ ...prev, [clientId]: !prev[clientId] }));
@@ -949,9 +1171,15 @@ export const DailyDeliverySheet: React.FC<DailyDeliverySheetProps> = ({
   const filteredChecklist = useMemo(() => {
     return clientsWithOrders.filter(item => {
       if (checklistDriverFilter !== 'todos' && item.client.driverId !== checklistDriverFilter) return false;
+      if (checklistOnlyMismatches) {
+        if (item.client.driverId !== 'osvaldo' && item.client.driverId !== 'simon') return false;
+        const issue = getClientIssueForRun(item.client.driverId, item.runKey);
+        const { isMismatch } = isClientRunMismatch(issue, item.totalAmount);
+        if (!isMismatch) return false;
+      }
       return true;
     });
-  }, [clientsWithOrders, checklistDriverFilter]);
+  }, [clientsWithOrders, checklistDriverFilter, checklistOnlyMismatches, osvaldoShiftSettlement, simonShiftSettlement]);
 
   // Filtrado para la lista de captura de clientes (con búsqueda y filtros)
   const filteredClients = useMemo(() => {
@@ -962,6 +1190,14 @@ export const DailyDeliverySheet: React.FC<DailyDeliverySheetProps> = ({
       const totalPieces = runs.reduce((sum, r) => sum + r.totalPieces, 0);
       if (completionFilter === 'cargados' && totalPieces === 0) return false;
       if (completionFilter === 'pendientes' && totalPieces > 0) return false;
+      if (completionFilter === 'no_coincide') {
+        if (c.driverId !== 'osvaldo' && c.driverId !== 'simon') return false;
+        const hasAnyRunMismatch = runs.some(r => {
+          const issue = getClientIssueForRun(c.driverId as 'osvaldo' | 'simon', r.runKey);
+          return isClientRunMismatch(issue, r.totalAmount).isMismatch;
+        });
+        if (!hasAnyRunMismatch) return false;
+      }
 
       if (searchQuery.trim()) {
         const q = searchQuery.toLowerCase().trim();
@@ -971,7 +1207,7 @@ export const DailyDeliverySheet: React.FC<DailyDeliverySheetProps> = ({
       }
       return true;
     });
-  }, [deliveryClients, driverFilter, completionFilter, searchQuery, dailyQuantities, deliveryRunMeta]);
+  }, [deliveryClients, driverFilter, completionFilter, searchQuery, dailyQuantities, deliveryRunMeta, osvaldoShiftSettlement, simonShiftSettlement]);
 
   // Totales de Osvaldo (incluye todas las vueltas, primeras entregas primero y siguientes en orden)
   const osvaldoTotals = useMemo(() => {
@@ -1107,6 +1343,33 @@ export const DailyDeliverySheet: React.FC<DailyDeliverySheetProps> = ({
   const grandTotalAmount = osvaldoTotals.amount + simonTotals.amount;
   const grandTotalPieces = osvaldoTotals.pieces + simonTotals.pieces;
   const totalClientsServed = osvaldoTotals.clientSummaries.length + simonTotals.clientSummaries.length;
+
+  // Evaluación de coincidencias y comentarios del turno activo (Simón y Osvaldo)
+  const osvaldoMismatchEval = useMemo(
+    () => evaluateDriverShiftMismatch(osvaldoShiftSettlement, osvaldoTotals.amount),
+    [osvaldoShiftSettlement, osvaldoTotals.amount]
+  );
+  const simonMismatchEval = useMemo(
+    () => evaluateDriverShiftMismatch(simonShiftSettlement, simonTotals.amount),
+    [simonShiftSettlement, simonTotals.amount]
+  );
+
+  const activeShiftMismatchCount = useMemo(() => {
+    let count = 0;
+    if (osvaldoMismatchEval.mismatchedClients.length > 0) {
+      count += osvaldoMismatchEval.mismatchedClients.length;
+    } else if (osvaldoMismatchEval.hasMismatch) {
+      count += 1;
+    }
+    if (simonMismatchEval.mismatchedClients.length > 0) {
+      count += simonMismatchEval.mismatchedClients.length;
+    } else if (simonMismatchEval.hasMismatch) {
+      count += 1;
+    }
+    return count;
+  }, [osvaldoMismatchEval, simonMismatchEval]);
+
+  const activeShiftHasAnyMismatch = osvaldoMismatchEval.hasMismatch || simonMismatchEval.hasMismatch;
 
   // Suma combinada de los 3 turnos del día (Madrugada + Mañana + Tarde) para ver el total sin calculadora
   const allShiftsDayTotals = useMemo(() => {
@@ -1865,7 +2128,7 @@ ${breadBreakdownText || '   • Sin piezas cargadas'}
               🛵
             </div>
             <div>
-              <div className="flex items-center gap-1.5">
+              <div className="flex items-center gap-1.5 flex-wrap">
                 <h1 className="text-base font-black text-slate-900 leading-tight">
                   Repartos
                 </h1>
@@ -1875,9 +2138,29 @@ ${breadBreakdownText || '   • Sin piezas cargadas'}
                 <span className="bg-emerald-100 text-emerald-900 text-[10px] font-bold px-1.5 py-0.2 rounded border border-emerald-300">
                   {clientsWithOrders.length} cargados
                 </span>
+                {activeShiftHasAnyMismatch && (
+                  <button
+                    type="button"
+                    onClick={() => commentsSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' })}
+                    className="bg-rose-600 hover:bg-rose-700 text-white text-[10px] font-black px-2 py-0.5 rounded border border-rose-700 flex items-center gap-1 cursor-pointer shadow-2xs"
+                    title="Ver lo que no coincide y sus comentarios"
+                  >
+                    <AlertTriangle className="w-3 h-3" />
+                    <span>{activeShiftMismatchCount} no coincide{activeShiftMismatchCount === 1 ? '' : 'n'}</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => commentsSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' })}
+                  className="bg-slate-100 hover:bg-slate-200 text-slate-700 text-[10px] font-bold px-1.5 py-0.5 rounded border border-slate-300 flex items-center gap-1 cursor-pointer"
+                  title="Ir al apartado de comentarios y diferencias"
+                >
+                  <MessageSquare className="w-3 h-3" />
+                  <span>Comentarios</span>
+                </button>
               </div>
               <p className="text-[10.5px] text-slate-500 font-medium">
-                {targetDateInfo.fullLabel} • <span className="text-slate-800 font-bold">{deliveryShift === 'manana' ? 'Turno Mañana' : 'Turno Tarde'}</span>
+                {targetDateInfo.fullLabel} • <span className="text-slate-800 font-bold">{deliveryShift === 'madrugada' ? 'Turno Madrugada' : (deliveryShift === 'manana' ? 'Turno Mañana' : 'Turno Tarde')}</span>
               </p>
             </div>
           </div>
@@ -2043,13 +2326,22 @@ ${breadBreakdownText || '   • Sin piezas cargadas'}
       <div className="bg-white rounded-xl p-1.5 sm:p-2 shadow-2xs border border-slate-200 flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
           {/* Simón */}
-          <div className="flex items-center gap-1.5 bg-blue-50/80 border border-blue-200 rounded-lg px-2.5 py-1">
+          <div className={`flex items-center gap-1.5 rounded-lg px-2.5 py-1 border ${
+            simonMismatchEval.hasMismatch
+              ? 'bg-rose-50 border-rose-400 ring-1 ring-rose-200'
+              : 'bg-blue-50/80 border-blue-200'
+          }`}>
             <span className="text-base">🚴</span>
             <div className="text-xs leading-tight">
-              <div>
-                <span className="font-black text-blue-950 mr-1">Simón:</span>
-                <span className="font-mono tabular-nums font-bold text-blue-900">${fmtMX(simonTotals.amount)}</span>
-                <span className="text-[10.5px] text-blue-700 ml-1">({simonTotals.pieces} pzs)</span>
+              <div className="flex items-center gap-1 flex-wrap">
+                <span className={`font-black ${simonMismatchEval.hasMismatch ? 'text-rose-800' : 'text-blue-950'}`}>Simón:</span>
+                <span className={`font-mono tabular-nums font-bold ${simonMismatchEval.hasMismatch ? 'text-rose-700' : 'text-blue-900'}`}>${fmtMX(simonTotals.amount)}</span>
+                <span className={`text-[10.5px] ${simonMismatchEval.hasMismatch ? 'text-rose-600' : 'text-blue-700'}`}>({simonTotals.pieces} pzs)</span>
+                {simonMismatchEval.hasMismatch && (
+                  <span className="bg-rose-600 text-white text-[9px] font-black px-1.5 py-0.2 rounded uppercase">
+                    No coincide
+                  </span>
+                )}
               </div>
               {allShiftsDayTotals.simonDayAmount !== simonTotals.amount && (
                 <div className="text-[10px] font-mono tabular-nums text-blue-700/90 font-bold">
@@ -2088,13 +2380,22 @@ ${breadBreakdownText || '   • Sin piezas cargadas'}
           </div>
 
           {/* Osvaldo */}
-          <div className="flex items-center gap-1.5 bg-amber-50/80 border border-amber-200 rounded-lg px-2.5 py-1">
+          <div className={`flex items-center gap-1.5 rounded-lg px-2.5 py-1 border ${
+            osvaldoMismatchEval.hasMismatch
+              ? 'bg-rose-50 border-rose-400 ring-1 ring-rose-200'
+              : 'bg-amber-50/80 border-amber-200'
+          }`}>
             <span className="text-base">🛵</span>
             <div className="text-xs leading-tight">
-              <div>
-                <span className="font-black text-amber-950 mr-1">Osvaldo:</span>
-                <span className="font-mono tabular-nums font-bold text-amber-950">${fmtMX(osvaldoTotals.amount)}</span>
-                <span className="text-[10.5px] text-amber-800 ml-1">({osvaldoTotals.pieces} pzs)</span>
+              <div className="flex items-center gap-1 flex-wrap">
+                <span className={`font-black ${osvaldoMismatchEval.hasMismatch ? 'text-rose-800' : 'text-amber-950'}`}>Osvaldo:</span>
+                <span className={`font-mono tabular-nums font-bold ${osvaldoMismatchEval.hasMismatch ? 'text-rose-700' : 'text-amber-950'}`}>${fmtMX(osvaldoTotals.amount)}</span>
+                <span className={`text-[10.5px] ${osvaldoMismatchEval.hasMismatch ? 'text-rose-600' : 'text-amber-800'}`}>({osvaldoTotals.pieces} pzs)</span>
+                {osvaldoMismatchEval.hasMismatch && (
+                  <span className="bg-rose-600 text-white text-[9px] font-black px-1.5 py-0.2 rounded uppercase">
+                    No coincide
+                  </span>
+                )}
               </div>
               {allShiftsDayTotals.osvaldoDayAmount !== osvaldoTotals.amount && (
                 <div className="text-[10px] font-mono tabular-nums text-amber-800/90 font-bold">
@@ -2271,7 +2572,7 @@ ${breadBreakdownText || '   • Sin piezas cargadas'}
                 </div>
 
                 {/* Filtro Estado */}
-                <div className="flex items-center gap-0.5 bg-slate-100 p-0.5 rounded-md text-[10.5px]">
+                <div className="flex items-center gap-0.5 bg-slate-100 p-0.5 rounded-md text-[10.5px] flex-wrap">
                   <button
                     type="button"
                     onClick={() => setCompletionFilter('todos')}
@@ -2298,6 +2599,19 @@ ${breadBreakdownText || '   • Sin piezas cargadas'}
                     }`}
                   >
                     ✓ Cargados ({clientsWithOrders.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCompletionFilter('no_coincide')}
+                    className={`px-1.5 py-0.5 rounded font-bold cursor-pointer ${
+                      completionFilter === 'no_coincide'
+                        ? 'bg-rose-600 text-white shadow-2xs'
+                        : activeShiftMismatchCount > 0
+                        ? 'text-rose-700 bg-rose-50 hover:bg-rose-100'
+                        : 'text-slate-500 hover:text-rose-700'
+                    }`}
+                  >
+                    ⚠ No coinciden
                   </button>
                 </div>
 
@@ -2359,6 +2673,11 @@ ${breadBreakdownText || '   • Sin piezas cargadas'}
                     const dayTotalAmount = runs.reduce((sum, r) => sum + r.totalAmount, 0);
                     const isSimon = client.driverId === 'simon';
                     const isExpanded = !!expandedClients[client.id];
+                    const clientIssue =
+                      client.driverId === 'osvaldo' || client.driverId === 'simon'
+                        ? getClientIssueForRun(client.driverId, activeKey)
+                        : undefined;
+                    const clientIssueEval = isClientRunMismatch(clientIssue, totalAmount);
 
                     // Encontrar índice de entrega si ya está cargado
                     const deliveryIndex = clientsWithOrders.findIndex(item => item.client.id === client.id && item.runKey === activeKey);
@@ -2367,7 +2686,11 @@ ${breadBreakdownText || '   • Sin piezas cargadas'}
                       <div
                         key={client.id}
                         className={`transition-colors p-1.5 ${
-                          totalPieces > 0 ? 'bg-emerald-50/25' : 'hover:bg-slate-50/80'
+                          clientIssueEval.isMismatch
+                            ? 'bg-rose-50/90 border-l-4 border-l-rose-600'
+                            : totalPieces > 0
+                            ? 'bg-emerald-50/25'
+                            : 'hover:bg-slate-50/80'
                         }`}
                       >
                         {/* Selector de Vueltas / Entregas si tiene varias o si ya cargó piezas en la 1ra */}
@@ -2440,13 +2763,27 @@ ${breadBreakdownText || '   • Sin piezas cargadas'}
                           {/* 1. Cliente & Ruta */}
                           <div className="flex items-center gap-1.5 w-44 shrink-0 min-w-0">
                             <span className={`text-[9px] font-black px-1.5 py-0.2 rounded shrink-0 ${
-                              isSimon ? 'bg-blue-100 text-blue-900' : 'bg-amber-100 text-amber-900'
+                              clientIssueEval.isMismatch
+                                ? 'bg-rose-600 text-white'
+                                : isSimon
+                                ? 'bg-blue-100 text-blue-900'
+                                : 'bg-amber-100 text-amber-900'
                             }`}>
                               {isSimon ? 'S' : 'O'}
                             </span>
-                            <span className="font-bold text-slate-800 text-xs truncate" title={client.name}>
+                            <span
+                              className={`font-bold text-xs truncate ${
+                                clientIssueEval.isMismatch ? 'text-rose-800' : 'text-slate-800'
+                              }`}
+                              title={client.name}
+                            >
                               {client.name}
                             </span>
+                            {clientIssueEval.isMismatch && (
+                              <span className="bg-rose-600 text-white text-[8.5px] font-black px-1 py-0.2 rounded uppercase shrink-0">
+                                No coincide
+                              </span>
+                            )}
                             {activeRun.deliveryNumber > 1 ? (
                               <span className="bg-amber-500 text-slate-950 font-mono text-[9px] font-black px-1 rounded shrink-0">
                                 #{activeRun.deliveryNumber}
@@ -2519,9 +2856,37 @@ ${breadBreakdownText || '   • Sin piezas cargadas'}
 
                           {/* 3. Subtotal y Botones de Acción Rápidos */}
                           <div className="flex items-center gap-1.5 shrink-0">
-                            <div className="w-16 text-right font-mono font-bold text-xs text-slate-900">
+                            <div className={`w-16 text-right font-mono font-bold text-xs ${
+                              clientIssueEval.isMismatch ? 'text-rose-700' : 'text-slate-900'
+                            }`}>
                               ${totalAmount.toFixed(2)}
                             </div>
+
+                            {/* Comentario / Marcar No Coincide */}
+                            <button
+                              type="button"
+                              onClick={() => handleOpenClientIssueModal(client, activeRun.runKey, totalAmount, activeRun.deliveryNumber)}
+                              className={`p-1 rounded transition-all cursor-pointer ${
+                                clientIssueEval.isMismatch
+                                  ? 'bg-rose-600 hover:bg-rose-700 text-white shadow-2xs'
+                                  : clientIssue?.comment
+                                  ? 'bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300'
+                                  : 'bg-slate-100 hover:bg-rose-50 text-slate-500 hover:text-rose-600'
+                              }`}
+                              title={
+                                clientIssueEval.isMismatch
+                                  ? 'No coincide — Ver o editar comentario'
+                                  : clientIssue?.comment
+                                  ? 'Ver o editar comentario'
+                                  : 'Agregar comentario o marcar que no coincide'
+                              }
+                            >
+                              {clientIssueEval.isMismatch ? (
+                                <AlertTriangle className="w-3.5 h-3.5" />
+                              ) : (
+                                <MessageSquare className="w-3.5 h-3.5" />
+                              )}
+                            </button>
 
                             {/* 1. Imprimir Ticket Individual Separado */}
                             <button
@@ -2595,6 +2960,37 @@ ${breadBreakdownText || '   • Sin piezas cargadas'}
                           </div>
                         </div>
 
+                        {/* Tira visible de Diferencia (EN ROJO) junto con Comentario del cliente */}
+                        {(clientIssueEval.isMismatch || Boolean(clientIssue?.comment?.trim())) && (
+                          <div
+                            onClick={() => handleOpenClientIssueModal(client, activeRun.runKey, totalAmount, activeRun.deliveryNumber)}
+                            className={`mt-1 px-2 py-1 rounded-lg text-[11px] flex flex-wrap items-center justify-between gap-1.5 cursor-pointer border ${
+                              clientIssueEval.isMismatch
+                                ? 'bg-rose-100/90 border-rose-300 text-rose-900 font-bold'
+                                : 'bg-amber-50 border-amber-200 text-amber-950 font-medium'
+                            }`}
+                          >
+                            <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                              {clientIssueEval.isMismatch ? (
+                                <AlertTriangle className="w-3.5 h-3.5 text-rose-700 shrink-0" />
+                              ) : (
+                                <MessageSquare className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                              )}
+                              <span className="truncate">
+                                {clientIssueEval.isMismatch && (
+                                  <strong className="text-rose-800 mr-1">NO COINCIDE:</strong>
+                                )}
+                                {clientIssue?.comment?.trim() || 'Marcado con diferencia (toca para agregar comentario)'}
+                              </span>
+                            </div>
+                            {clientIssueEval.diff !== null && (
+                              <span className="font-mono font-black text-[10.5px] text-rose-800 shrink-0">
+                                Real ${Number(clientIssue?.actualAmount || 0).toFixed(2)} ({clientIssueEval.diff > 0 ? '+' : ''}${clientIssueEval.diff.toFixed(2)})
+                              </span>
+                            )}
+                          </div>
+                        )}
+
                         {/* Desglose Expandible para clientes con más de 3 panes (como Miriam pozo, Ana pozo, Hope Wash) */}
                         {items.length > 3 && isExpanded && (
                           <div className="px-2.5 py-1.5 bg-slate-50/90 border-t border-slate-200 grid grid-cols-2 sm:grid-cols-3 gap-1 animate-in fade-in">
@@ -2650,7 +3046,7 @@ ${breadBreakdownText || '   • Sin piezas cargadas'}
               ========================================== */}
           <div className="lg:col-span-5 space-y-1.5">
             {/* Header del Cotejo */}
-            <div className="bg-slate-900 text-white rounded-xl px-2.5 py-1.5 shadow-2xs flex items-center justify-between text-xs">
+            <div className="bg-slate-900 text-white rounded-xl px-2.5 py-1.5 shadow-2xs flex flex-wrap items-center justify-between gap-1.5 text-xs">
               <div className="flex items-center gap-1.5">
                 <ListOrdered className="w-3.5 h-3.5 text-amber-400" />
                 <h3 className="font-black text-xs uppercase tracking-wider text-white">
@@ -2661,35 +3057,51 @@ ${breadBreakdownText || '   • Sin piezas cargadas'}
                 </span>
               </div>
 
-              {/* Filtro rápido por repartidor */}
-              <div className="flex items-center bg-slate-800 p-0.5 rounded-lg border border-slate-700 text-[10.5px]">
+              {/* Filtro rápido por repartidor y solo no coinciden */}
+              <div className="flex items-center gap-1">
                 <button
                   type="button"
-                  onClick={() => setChecklistDriverFilter('todos')}
-                  className={`px-1.5 py-0.2 rounded font-bold cursor-pointer ${
-                    checklistDriverFilter === 'todos' ? 'bg-amber-400 text-slate-950 font-black' : 'text-slate-300'
+                  onClick={() => setChecklistOnlyMismatches(v => !v)}
+                  className={`px-1.5 py-0.5 rounded-lg text-[10px] font-black cursor-pointer border transition-all ${
+                    checklistOnlyMismatches
+                      ? 'bg-rose-600 text-white border-rose-500'
+                      : activeShiftMismatchCount > 0
+                      ? 'bg-rose-950/80 text-rose-200 border-rose-700 hover:bg-rose-900'
+                      : 'bg-slate-800 text-slate-300 border-slate-700 hover:text-white'
                   }`}
+                  title="Filtrar solo entregas que no coinciden"
                 >
-                  Todos
+                  ⚠ No coinciden
                 </button>
-                <button
-                  type="button"
-                  onClick={() => setChecklistDriverFilter('simon')}
-                  className={`px-1.5 py-0.2 rounded font-bold cursor-pointer ${
-                    checklistDriverFilter === 'simon' ? 'bg-blue-500 text-white font-black' : 'text-slate-300'
-                  }`}
-                >
-                  Simón
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setChecklistDriverFilter('osvaldo')}
-                  className={`px-1.5 py-0.2 rounded font-bold cursor-pointer ${
-                    checklistDriverFilter === 'osvaldo' ? 'bg-amber-500 text-slate-950 font-black' : 'text-slate-300'
-                  }`}
-                >
-                  Osvaldo
-                </button>
+                <div className="flex items-center bg-slate-800 p-0.5 rounded-lg border border-slate-700 text-[10.5px]">
+                  <button
+                    type="button"
+                    onClick={() => setChecklistDriverFilter('todos')}
+                    className={`px-1.5 py-0.2 rounded font-bold cursor-pointer ${
+                      checklistDriverFilter === 'todos' ? 'bg-amber-400 text-slate-950 font-black' : 'text-slate-300'
+                    }`}
+                  >
+                    Todos
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setChecklistDriverFilter('simon')}
+                    className={`px-1.5 py-0.2 rounded font-bold cursor-pointer ${
+                      checklistDriverFilter === 'simon' ? 'bg-blue-500 text-white font-black' : 'text-slate-300'
+                    }`}
+                  >
+                    Simón
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setChecklistDriverFilter('osvaldo')}
+                    className={`px-1.5 py-0.2 rounded font-bold cursor-pointer ${
+                      checklistDriverFilter === 'osvaldo' ? 'bg-amber-500 text-slate-950 font-black' : 'text-slate-300'
+                    }`}
+                  >
+                    Osvaldo
+                  </button>
+                </div>
               </div>
             </div>
 
@@ -2698,34 +3110,65 @@ ${breadBreakdownText || '   • Sin piezas cargadas'}
               <div className="max-h-[calc(100vh-220px)] min-h-[560px] overflow-y-auto divide-y divide-slate-100">
                 {filteredChecklist.length === 0 ? (
                   <div className="p-8 text-center text-slate-400 font-bold border-2 border-dashed border-slate-100 m-2 rounded-xl space-y-1">
-                    <p className="text-xs font-bold text-slate-600">Aún no hay entregas cargadas.</p>
+                    <p className="text-xs font-bold text-slate-600">
+                      {checklistOnlyMismatches ? 'Todas las entregas coinciden en este filtro.' : 'Aún no hay entregas cargadas.'}
+                    </p>
                     <p className="text-[10.5px] text-slate-400 font-normal">
-                      Ingresa piezas en la lista izquierda y aparecerán aquí enumeradas en tiempo real.
+                      {checklistOnlyMismatches
+                        ? 'Desactiva el filtro "No coinciden" para ver todas las entregas.'
+                        : 'Ingresa piezas en la lista izquierda y aparecerán aquí enumeradas en tiempo real.'}
                     </p>
                   </div>
                 ) : (
-                  filteredChecklist.map((item, idx) => (
+                  filteredChecklist.map((item, idx) => {
+                    const itemIssue =
+                      item.client.driverId === 'osvaldo' || item.client.driverId === 'simon'
+                        ? getClientIssueForRun(item.client.driverId, item.runKey)
+                        : undefined;
+                    const itemIssueEval = isClientRunMismatch(itemIssue, item.totalAmount);
+
+                    return (
                     <div
                       key={`${item.client.id}_${item.runKey}_${idx}`}
-                      className={`px-2.5 py-1.5 min-h-[38px] flex flex-col justify-center gap-0.5 text-xs transition-colors border-b border-slate-100 ${
-                        item.isRepeated ? 'bg-amber-50/50 hover:bg-amber-50/80 border-l-4 border-l-amber-500' : 'hover:bg-slate-50'
+                      className={`px-2.5 py-1.5 min-h-[38px] flex flex-col justify-center gap-0.5 text-xs transition-colors border-b ${
+                        itemIssueEval.isMismatch
+                          ? 'bg-rose-50 hover:bg-rose-100/70 border-l-4 border-l-rose-600 border-b-rose-200'
+                          : item.isRepeated
+                          ? 'bg-amber-50/50 hover:bg-amber-50/80 border-l-4 border-l-amber-500 border-b-slate-100'
+                          : 'hover:bg-slate-50 border-b-slate-100'
                       }`}
                     >
                       <div className="flex items-center justify-between gap-1.5">
                         {/* # Número + Chofer + Cliente + Vuelta */}
                         <div className="flex items-center gap-1.5 min-w-0 max-w-[190px]">
-                          <span className="w-5 h-5 rounded bg-slate-900 text-amber-400 font-bold font-mono text-[10px] flex items-center justify-center shrink-0">
+                          <span className={`w-5 h-5 rounded font-bold font-mono text-[10px] flex items-center justify-center shrink-0 ${
+                            itemIssueEval.isMismatch ? 'bg-rose-600 text-white' : 'bg-slate-900 text-amber-400'
+                          }`}>
                             #{idx + 1}
                           </span>
                           <span className={`text-[8.5px] font-black px-1 py-0.2 rounded shrink-0 ${
-                            item.client.driverId === 'simon' ? 'bg-blue-100 text-blue-900' : 'bg-amber-100 text-amber-900'
+                            itemIssueEval.isMismatch
+                              ? 'bg-rose-200 text-rose-950'
+                              : item.client.driverId === 'simon'
+                              ? 'bg-blue-100 text-blue-900'
+                              : 'bg-amber-100 text-amber-900'
                           }`}>
                             {item.client.driverId === 'simon' ? 'S' : 'O'}
                           </span>
                           <div className="truncate min-w-0">
-                            <span className="font-bold text-slate-900 text-xs truncate" title={item.client.name}>
+                            <span
+                              className={`font-bold text-xs truncate ${
+                                itemIssueEval.isMismatch ? 'text-rose-800' : 'text-slate-900'
+                              }`}
+                              title={item.client.name}
+                            >
                               {item.client.name}
                             </span>
+                            {itemIssueEval.isMismatch && (
+                              <span className="ml-1 bg-rose-600 text-white font-black text-[8.5px] px-1 py-0.2 rounded uppercase shrink-0">
+                                No coincide
+                              </span>
+                            )}
                             {item.isRepeated && (
                               <span className="ml-1 bg-amber-500 text-slate-950 font-black text-[9px] px-1 py-0.2 rounded shrink-0">
                                 Vuelta #{item.deliveryNumber}
@@ -2742,7 +3185,9 @@ ${breadBreakdownText || '   • Sin piezas cargadas'}
 
                         {/* Resumen de Panes (Sobrio y conciso) */}
                         <div 
-                          className="text-[10.5px] text-slate-600 truncate flex-1 min-w-0 max-w-[120px] hidden sm:block font-medium" 
+                          className={`text-[10.5px] truncate flex-1 min-w-0 max-w-[120px] hidden sm:block font-medium ${
+                            itemIssueEval.isMismatch ? 'text-rose-700' : 'text-slate-600'
+                          }`}
                           title={item.itemsSummary.map(it => `${it.quantity} ${it.name}`).join(', ')}
                         >
                           {item.itemsSummary.map(it => `${it.quantity} ${it.name}`).join(' • ')}
@@ -2750,10 +3195,32 @@ ${breadBreakdownText || '   • Sin piezas cargadas'}
 
                         {/* Monto y Botones Rápidos */}
                         <div className="flex items-center gap-1.5 shrink-0">
-                          <div className="text-right font-mono font-bold text-xs text-slate-950">
+                          <div className={`text-right font-mono font-bold text-xs ${
+                            itemIssueEval.isMismatch ? 'text-rose-700' : 'text-slate-950'
+                          }`}>
                             ${item.totalAmount.toFixed(2)}
-                            <span className="text-[10px] text-slate-400 font-normal ml-1">({item.totalPieces}p)</span>
+                            <span className={`text-[10px] font-normal ml-1 ${itemIssueEval.isMismatch ? 'text-rose-500' : 'text-slate-400'}`}>({item.totalPieces}p)</span>
                           </div>
+
+                          {/* Comentario / No coincide */}
+                          <button
+                            type="button"
+                            onClick={() => handleOpenClientIssueModal(item.client, item.runKey, item.totalAmount, item.deliveryNumber)}
+                            className={`p-1 rounded font-bold transition-all active:scale-95 cursor-pointer shadow-2xs ${
+                              itemIssueEval.isMismatch
+                                ? 'bg-rose-600 hover:bg-rose-700 text-white'
+                                : itemIssue?.comment
+                                ? 'bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300'
+                                : 'bg-slate-100 hover:bg-rose-100 text-slate-600 hover:text-rose-700'
+                            }`}
+                            title={itemIssueEval.isMismatch ? 'No coincide — Ver/editar comentario' : 'Comentar o marcar que no coincide'}
+                          >
+                            {itemIssueEval.isMismatch ? (
+                              <AlertTriangle className="w-3.5 h-3.5" />
+                            ) : (
+                              <MessageSquare className="w-3.5 h-3.5" />
+                            )}
+                          </button>
 
                           {/* Imprimir Ticket Individual Separado */}
                           <button
@@ -2807,6 +3274,28 @@ ${breadBreakdownText || '   • Sin piezas cargadas'}
                         </div>
                       </div>
 
+                      {/* Aviso explícito en ROJO de diferencia junto con comentario */}
+                      {(itemIssueEval.isMismatch || Boolean(itemIssue?.comment?.trim())) && (
+                        <div
+                          onClick={() => handleOpenClientIssueModal(item.client, item.runKey, item.totalAmount, item.deliveryNumber)}
+                          className={`text-[10.5px] px-2 py-0.5 rounded flex items-center justify-between gap-1.5 cursor-pointer border ${
+                            itemIssueEval.isMismatch
+                              ? 'bg-rose-100 text-rose-900 border-rose-300 font-bold'
+                              : 'bg-amber-50 text-amber-950 border-amber-200 font-medium'
+                          }`}
+                        >
+                          <span className="truncate">
+                            {itemIssueEval.isMismatch ? '🔴 NO COINCIDE: ' : '💬 '}
+                            {itemIssue?.comment?.trim() || 'Sin comentario (toca para explicar diferencia)'}
+                          </span>
+                          {itemIssueEval.diff !== null && (
+                            <span className="font-mono font-black text-[10px] text-rose-800 shrink-0">
+                              Real ${Number(itemIssue?.actualAmount || 0).toFixed(2)} ({itemIssueEval.diff > 0 ? '+' : ''}${itemIssueEval.diff.toFixed(2)})
+                            </span>
+                          )}
+                        </div>
+                      )}
+
                       {/* Aviso explícito de entrega previa si es una vuelta repetida */}
                       {item.isRepeated && item.previousDeliveryNote && (
                         <div className="text-[10px] bg-amber-100/90 text-amber-950 px-2 py-0.5 rounded font-medium flex items-center justify-between">
@@ -2819,7 +3308,8 @@ ${breadBreakdownText || '   • Sin piezas cargadas'}
                         </div>
                       )}
                     </div>
-                  ))
+                    );
+                  })
                 )}
               </div>
             </div>
@@ -2854,26 +3344,47 @@ ${breadBreakdownText || '   • Sin piezas cargadas'}
                 const clientQtyObj = dailyQuantities[activeKey] || {};
                 const { totalPieces, totalAmount } = getClientTotals(client, clientQtyObj);
                 const isSimon = client.driverId === 'simon';
+                const tblIssue =
+                  client.driverId === 'osvaldo' || client.driverId === 'simon'
+                    ? getClientIssueForRun(client.driverId, activeKey)
+                    : undefined;
+                const tblIssueEval = isClientRunMismatch(tblIssue, totalAmount);
 
                 return (
-                  <div 
+                  <div
                     key={client.id}
-                    className={`px-3 py-1 text-xs grid grid-cols-12 gap-2 items-center min-h-[34px] transition-colors ${
-                      totalPieces > 0 ? 'bg-amber-50/30' : 'hover:bg-slate-50'
+                    className={`transition-colors ${
+                      tblIssueEval.isMismatch
+                        ? 'bg-rose-50 border-l-4 border-l-rose-600'
+                        : totalPieces > 0
+                        ? 'bg-amber-50/30'
+                        : 'hover:bg-slate-50'
                     }`}
+                  >
+                  <div 
+                    className="px-3 py-1 text-xs grid grid-cols-12 gap-2 items-center min-h-[34px]"
                   >
                     <div className="col-span-1">
                       <span className={`text-[9px] font-black px-1.5 py-0.2 rounded ${
-                        isSimon ? 'bg-blue-100 text-blue-900' : 'bg-amber-100 text-amber-900'
+                        tblIssueEval.isMismatch
+                          ? 'bg-rose-600 text-white'
+                          : isSimon
+                          ? 'bg-blue-100 text-blue-900'
+                          : 'bg-amber-100 text-amber-900'
                       }`}>
                         {isSimon ? 'Simón' : 'Osvaldo'}
                       </span>
                     </div>
 
                     <div className="col-span-3 flex items-center gap-1.5 min-w-0 flex-wrap">
-                      <span className="font-bold text-slate-900 text-xs truncate" title={client.name}>
+                      <span className={`font-bold text-xs truncate ${tblIssueEval.isMismatch ? 'text-rose-800' : 'text-slate-900'}`} title={client.name}>
                         {client.name}
                       </span>
+                      {tblIssueEval.isMismatch && (
+                        <span className="bg-rose-600 text-white font-black text-[8.5px] px-1 rounded uppercase">
+                          No coincide
+                        </span>
+                      )}
                       {activeRun.deliveryNumber > 1 && (
                         <span className="bg-amber-500 text-slate-950 font-black text-[9px] px-1 rounded">
                           V#{activeRun.deliveryNumber}
@@ -2927,7 +3438,7 @@ ${breadBreakdownText || '   • Sin piezas cargadas'}
                     </div>
 
                     <div className="col-span-2 text-right">
-                      <span className="font-bold font-mono text-xs text-slate-900">
+                      <span className={`font-bold font-mono text-xs ${tblIssueEval.isMismatch ? 'text-rose-700' : 'text-slate-900'}`}>
                         ${totalAmount.toFixed(2)}
                       </span>
                       <span className="text-[10px] text-slate-400 font-normal ml-1">
@@ -2936,6 +3447,25 @@ ${breadBreakdownText || '   • Sin piezas cargadas'}
                     </div>
 
                     <div className="col-span-1 flex items-center justify-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => handleOpenClientIssueModal(client, activeRun.runKey, totalAmount, activeRun.deliveryNumber)}
+                        className={`p-1 rounded transition-all cursor-pointer ${
+                          tblIssueEval.isMismatch
+                            ? 'bg-rose-600 hover:bg-rose-700 text-white shadow-2xs'
+                            : tblIssue?.comment
+                            ? 'bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300'
+                            : 'bg-slate-100 hover:bg-rose-50 text-slate-500 hover:text-rose-700'
+                        }`}
+                        title="Comentar o marcar que no coincide"
+                      >
+                        {tblIssueEval.isMismatch ? (
+                          <AlertTriangle className="w-3.5 h-3.5" />
+                        ) : (
+                          <MessageSquare className="w-3.5 h-3.5" />
+                        )}
+                      </button>
+
                       <button
                         type="button"
                         onClick={() => handlePrintClientTicket(client)}
@@ -2976,12 +3506,295 @@ ${breadBreakdownText || '   • Sin piezas cargadas'}
                       )}
                     </div>
                   </div>
+                  {(tblIssueEval.isMismatch || Boolean(tblIssue?.comment?.trim())) && (
+                    <div
+                      onClick={() => handleOpenClientIssueModal(client, activeRun.runKey, totalAmount, activeRun.deliveryNumber)}
+                      className={`mx-3 mb-1.5 px-2.5 py-1 rounded-lg text-[11px] flex items-center justify-between gap-2 cursor-pointer border ${
+                        tblIssueEval.isMismatch
+                          ? 'bg-rose-100 border-rose-300 text-rose-900 font-bold'
+                          : 'bg-amber-50 border-amber-200 text-amber-950 font-medium'
+                      }`}
+                    >
+                      <span className="truncate">
+                        {tblIssueEval.isMismatch ? '🔴 NO COINCIDE: ' : '💬 '}
+                        {tblIssue?.comment?.trim() || 'Sin comentario (toca para explicar diferencia)'}
+                      </span>
+                      {tblIssueEval.diff !== null && (
+                        <span className="font-mono font-black text-rose-800 shrink-0">
+                          Real ${Number(tblIssue?.actualAmount || 0).toFixed(2)} ({tblIssueEval.diff > 0 ? '+' : ''}${tblIssueEval.diff.toFixed(2)})
+                        </span>
+                      )}
+                    </div>
+                  )}
+                  </div>
                 );
               })
             )}
           </div>
         </div>
       )}
+
+      {/* =========================================================================
+          APARTADO DE COMENTARIOS Y CONTROL DE DIFERENCIAS (EN ROJO LO QUE NO COINCIDE)
+          ========================================================================= */}
+      <div
+        ref={commentsSectionRef}
+        id="repartos-comentarios-diferencias"
+        className={`rounded-2xl border-2 p-3 sm:p-4 shadow-xs space-y-3 transition-all ${
+          activeShiftHasAnyMismatch
+            ? 'bg-rose-50/70 border-rose-400'
+            : 'bg-white border-slate-200'
+        }`}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-200/80">
+          <div className="flex items-center gap-2">
+            <div className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${
+              activeShiftHasAnyMismatch ? 'bg-rose-600 text-white' : 'bg-slate-900 text-amber-400'
+            }`}>
+              {activeShiftHasAnyMismatch ? <AlertTriangle className="w-4 h-4" /> : <MessageSquare className="w-4 h-4" />}
+            </div>
+            <div>
+              <h3 className={`text-sm font-black leading-tight flex items-center gap-2 ${
+                activeShiftHasAnyMismatch ? 'text-rose-950' : 'text-slate-900'
+              }`}>
+                <span>Comentarios y Diferencias de Reparto</span>
+                {activeShiftHasAnyMismatch ? (
+                  <span className="bg-rose-600 text-white text-[10px] font-black px-2 py-0.5 rounded-full uppercase">
+                    {activeShiftMismatchCount} NO COINCIDE{activeShiftMismatchCount === 1 ? '' : 'N'}
+                  </span>
+                ) : (
+                  <span className="bg-emerald-100 text-emerald-800 text-[10px] font-black px-2 py-0.5 rounded-full border border-emerald-300">
+                    ✓ Todo coincide
+                  </span>
+                )}
+              </h3>
+              <p className="text-[11px] text-slate-600 font-medium">
+                {targetDateInfo.shortLabel} · {currentShiftLabel} — Todo lo que no coincida se resalta en rojo junto con sus comentarios
+              </p>
+            </div>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+          {([
+            {
+              id: 'osvaldo' as const,
+              name: 'Osvaldo',
+              icon: '🛵',
+              expectedAmount: osvaldoTotals.amount,
+              expectedPieces: osvaldoTotals.pieces,
+              settlement: osvaldoShiftSettlement,
+              evalData: osvaldoMismatchEval,
+              accentBg: 'bg-amber-50/60 border-amber-200'
+            },
+            {
+              id: 'simon' as const,
+              name: 'Simón',
+              icon: '🚴',
+              expectedAmount: simonTotals.amount,
+              expectedPieces: simonTotals.pieces,
+              settlement: simonShiftSettlement,
+              evalData: simonMismatchEval,
+              accentBg: 'bg-blue-50/60 border-blue-200'
+            }
+          ]).map(drv => {
+            const isMismatch = drv.evalData.hasMismatch;
+            const draftDel = driverDeliveredDrafts[drv.id];
+            const draftComment = driverCommentDrafts[drv.id];
+            const parsedDel = draftDel.trim() !== '' ? parseFloat(draftDel) : null;
+            const liveDiff =
+              parsedDel !== null && Number.isFinite(parsedDel)
+                ? parsedDel - drv.expectedAmount
+                : drv.evalData.amountDiff;
+            const liveDiffMismatch = liveDiff !== null && Math.abs(liveDiff) >= 0.01;
+            const clientIssuesAll: DeliveryClientIssue[] = Object.values(drv.settlement?.clientIssues || {}) as DeliveryClientIssue[];
+
+            return (
+              <div
+                key={drv.id}
+                className={`rounded-2xl p-3 border-2 space-y-2.5 transition-all ${
+                  isMismatch || liveDiffMismatch
+                    ? 'bg-rose-50 border-rose-400 shadow-xs'
+                    : `${drv.accentBg}`
+                }`}
+              >
+                {/* Header repartidor + Toggle No Coincide */}
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-base">{drv.icon}</span>
+                    <span className={`font-black text-sm ${isMismatch || liveDiffMismatch ? 'text-rose-900' : 'text-slate-900'}`}>
+                      {drv.name}
+                    </span>
+                    <span className="text-xs font-mono font-bold text-slate-600">
+                      (Sistema: ${fmtMX(drv.expectedAmount)} · {drv.expectedPieces} pzs)
+                    </span>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => handleSaveDriverShiftReview(drv.id, { hasMismatch: !Boolean(drv.settlement?.hasMismatch) })}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-black flex items-center gap-1 cursor-pointer transition-all border ${
+                      isMismatch || liveDiffMismatch
+                        ? 'bg-rose-600 hover:bg-rose-700 text-white border-rose-700 shadow-2xs'
+                        : 'bg-white hover:bg-rose-50 text-slate-700 hover:text-rose-700 border-slate-300'
+                    }`}
+                    title="Marcar o desmarcar este turno como No Coincide (en rojo)"
+                  >
+                    <AlertTriangle className="w-3.5 h-3.5" />
+                    <span>{isMismatch || liveDiffMismatch ? 'NO COINCIDE (Rojo)' : 'Marcar No Coincide'}</span>
+                  </button>
+                </div>
+
+                {/* Comparación rápida: Sistema vs Real Entregado */}
+                <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center">
+                  <div className="sm:col-span-6 flex items-center gap-1.5 bg-white rounded-xl px-2.5 py-1.5 border border-slate-300">
+                    <span className="text-[10.5px] font-bold text-slate-500 whitespace-nowrap">Real recibido $:</span>
+                    <input
+                      type="number"
+                      step="0.50"
+                      min="0"
+                      placeholder={drv.expectedAmount.toFixed(2)}
+                      value={draftDel}
+                      onChange={(e) => setDriverDeliveredDrafts(prev => ({ ...prev, [drv.id]: e.target.value }))}
+                      onBlur={() => {
+                        const savedVal =
+                          drv.settlement?.deliveredAmount !== undefined && drv.settlement?.deliveredAmount !== null
+                            ? String(drv.settlement.deliveredAmount)
+                            : '';
+                        if (draftDel !== savedVal) {
+                          handleSaveDriverShiftReview(drv.id);
+                        }
+                      }}
+                      className={`w-full font-mono font-black text-xs bg-transparent focus:outline-none ${
+                        liveDiffMismatch ? 'text-rose-700' : 'text-slate-900'
+                      }`}
+                    />
+                    {drv.expectedAmount > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const exact = drv.expectedAmount.toFixed(2);
+                          setDriverDeliveredDrafts(prev => ({ ...prev, [drv.id]: exact }));
+                          handleSaveDriverShiftReview(drv.id, { deliveredText: exact, hasMismatch: false });
+                        }}
+                        className="text-[10px] font-black text-emerald-700 hover:bg-emerald-50 px-1.5 py-0.5 rounded border border-emerald-200 cursor-pointer shrink-0"
+                        title="Llenar con el monto exacto del sistema"
+                      >
+                        Exacto
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="sm:col-span-6 flex items-center justify-end gap-1.5">
+                    {liveDiff !== null ? (
+                      liveDiffMismatch ? (
+                        <div className="w-full text-center sm:text-right px-2.5 py-1.5 rounded-xl bg-rose-600 text-white font-mono font-black text-xs">
+                          NO COINCIDE: {liveDiff > 0 ? '+' : ''}${fmtMX(liveDiff)}
+                        </div>
+                      ) : (
+                        <div className="w-full text-center sm:text-right px-2.5 py-1.5 rounded-xl bg-emerald-100 text-emerald-900 border border-emerald-300 font-black text-xs">
+                          ✓ Coincide exacto
+                        </div>
+                      )
+                    ) : (
+                      <span className="text-[11px] text-slate-500 font-medium">
+                        Ingresa lo recibido para validar o marca si no coincide
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                {/* Comentario del turno */}
+                <div className="space-y-1.5">
+                  <textarea
+                    rows={2}
+                    placeholder={`Escribe comentarios de ${drv.name} (ej. faltaron piezas, devolución, diferencia en efectivo, cliente pendiente...)`}
+                    value={draftComment}
+                    onChange={(e) => setDriverCommentDrafts(prev => ({ ...prev, [drv.id]: e.target.value }))}
+                    className={`w-full rounded-xl px-3 py-2 text-xs font-medium focus:outline-none focus:ring-2 resize-y ${
+                      isMismatch || liveDiffMismatch
+                        ? 'bg-white border-2 border-rose-300 text-rose-950 placeholder:text-rose-400 focus:ring-rose-500'
+                        : 'bg-white border border-slate-300 text-slate-900 placeholder:text-slate-400 focus:ring-blue-500'
+                    }`}
+                  />
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[10.5px] text-slate-500 font-medium">
+                      Se guarda en la nube y se muestra en Cuentas de Reparto
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => handleSaveDriverShiftReview(drv.id)}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-black flex items-center gap-1.5 cursor-pointer active:scale-95 transition-all ${
+                        isMismatch || liveDiffMismatch
+                          ? 'bg-rose-600 hover:bg-rose-700 text-white shadow-xs'
+                          : 'bg-slate-900 hover:bg-black text-white shadow-xs'
+                      }`}
+                    >
+                      <Save className="w-3.5 h-3.5" />
+                      <span>Guardar comentario</span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Listado en ROJO de clientes/entregas con diferencia o comentario en este turno */}
+                {clientIssuesAll.length > 0 && (
+                  <div className="pt-2 border-t border-rose-200/80 space-y-1.5">
+                    <span className="text-[10px] font-black uppercase tracking-wider text-rose-800 block">
+                      Detalle por cliente ({clientIssuesAll.length}):
+                    </span>
+                    {clientIssuesAll.map(ci => {
+                      const hasActual = ci.actualAmount !== undefined && ci.actualAmount !== null;
+                      const cDiff = hasActual && ci.expectedAmount !== undefined ? Number(ci.actualAmount) - Number(ci.expectedAmount) : null;
+                      const ciMismatch = Boolean(ci.mismatch) || (cDiff !== null && Math.abs(cDiff) >= 0.01);
+                      return (
+                        <div
+                          key={ci.runKey}
+                          className={`px-2.5 py-1.5 rounded-xl border text-xs flex items-start justify-between gap-2 ${
+                            ciMismatch
+                              ? 'bg-rose-100 border-rose-300 text-rose-950'
+                              : 'bg-white border-amber-200 text-slate-800'
+                          }`}
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className={`font-black ${ciMismatch ? 'text-rose-900' : 'text-slate-900'}`}>
+                                {ci.clientName}
+                              </span>
+                              {ciMismatch && (
+                                <span className="bg-rose-600 text-white text-[9px] font-black px-1.5 py-0.2 rounded uppercase">
+                                  No coincide
+                                </span>
+                              )}
+                              {cDiff !== null && (
+                                <span className="font-mono font-black text-[10.5px] text-rose-700">
+                                  Esp. ${Number(ci.expectedAmount || 0).toFixed(2)} · Real ${Number(ci.actualAmount || 0).toFixed(2)} ({cDiff > 0 ? '+' : ''}${cDiff.toFixed(2)})
+                                </span>
+                              )}
+                            </div>
+                            {ci.comment && (
+                              <p className={`text-[11px] mt-0.5 ${ciMismatch ? 'text-rose-900 font-semibold' : 'text-slate-600'}`}>
+                                💬 {ci.comment}
+                              </p>
+                            )}
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => handleClearClientIssue(drv.id, ci.runKey, ci.clientName)}
+                            className="p-1 rounded hover:bg-rose-200/70 text-rose-700 cursor-pointer shrink-0"
+                            title="Quitar marca y comentario"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </div>
 
       {/* =========================================================================
           BOTONES Y TARJETAS DE CONSOLIDADO Y LIQUIDACIÓN AL FONDO
@@ -3405,6 +4218,160 @@ ${breadBreakdownText || '   • Sin piezas cargadas'}
               </button>
             </div>
 
+          </div>
+        </div>
+      )}
+
+      {/* Modal de Comentario / Marcar "No coincide" por Cliente */}
+      {editingClientIssue && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/65 backdrop-blur-2xs flex items-center justify-center p-4 animate-in fade-in"
+          onClick={() => setEditingClientIssue(null)}
+        >
+          <div
+            className={`bg-white rounded-3xl max-w-md w-full p-5 shadow-2xl border-2 space-y-4 animate-in zoom-in-95 duration-150 ${
+              editingClientIssue.mismatch ? 'border-rose-400' : 'border-slate-200'
+            }`}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className={`w-9 h-9 rounded-2xl flex items-center justify-center shrink-0 ${
+                  editingClientIssue.mismatch ? 'bg-rose-600 text-white' : 'bg-slate-900 text-amber-400'
+                }`}>
+                  {editingClientIssue.mismatch ? <AlertTriangle className="w-5 h-5" /> : <MessageSquare className="w-5 h-5" />}
+                </div>
+                <div className="min-w-0">
+                  <h3 className="font-black text-slate-900 text-sm truncate">
+                    {editingClientIssue.clientName}
+                  </h3>
+                  <p className="text-[11px] text-slate-500 font-semibold">
+                    Sistema: <strong className="font-mono text-slate-800">${editingClientIssue.expectedAmount.toFixed(2)}</strong> · {editingClientIssue.driverId === 'osvaldo' ? 'Osvaldo' : 'Simón'}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditingClientIssue(null)}
+                className="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-600 flex items-center justify-center cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Switch No coincide (Rojo) */}
+            <button
+              type="button"
+              onClick={() => setEditingClientIssue(prev => prev ? { ...prev, mismatch: !prev.mismatch } : prev)}
+              className={`w-full py-2.5 px-3 rounded-xl text-xs font-black flex items-center justify-between border-2 transition-all cursor-pointer ${
+                editingClientIssue.mismatch
+                  ? 'bg-rose-600 text-white border-rose-700 shadow-sm'
+                  : 'bg-slate-50 hover:bg-rose-50 text-slate-700 hover:text-rose-700 border-slate-200'
+              }`}
+            >
+              <span className="flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4" />
+                <span>¿No coincide esta entrega? (Resaltar en rojo)</span>
+              </span>
+              <span className={`px-2 py-0.5 rounded-full text-[10px] uppercase ${
+                editingClientIssue.mismatch ? 'bg-white text-rose-700' : 'bg-slate-200 text-slate-600'
+              }`}>
+                {editingClientIssue.mismatch ? 'SÍ · ROJO' : 'Coincide'}
+              </span>
+            </button>
+
+            {/* Monto real opcional */}
+            <div className="space-y-1">
+              <label className="text-xs font-bold text-slate-700 block">
+                Monto real entregado / cobrado (opcional):
+              </label>
+              <div className="flex items-center gap-2">
+                <div className="flex-1 flex items-center gap-1.5 bg-slate-50 border border-slate-300 rounded-xl px-3 py-2">
+                  <span className="text-xs font-bold text-slate-400">$</span>
+                  <input
+                    type="number"
+                    step="0.50"
+                    min="0"
+                    placeholder={editingClientIssue.expectedAmount.toFixed(2)}
+                    value={editingClientIssue.actualAmountText}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      const parsed = parseFloat(val);
+                      const differs = val.trim() !== '' && Number.isFinite(parsed) && Math.abs(parsed - editingClientIssue.expectedAmount) >= 0.01;
+                      setEditingClientIssue(prev =>
+                        prev
+                          ? {
+                              ...prev,
+                              actualAmountText: val,
+                              mismatch: differs ? true : prev.mismatch
+                            }
+                          : prev
+                      );
+                    }}
+                    className="w-full bg-transparent text-xs font-mono font-black text-slate-900 focus:outline-none"
+                  />
+                </div>
+                {editingClientIssue.actualAmountText.trim() !== '' &&
+                  Number.isFinite(parseFloat(editingClientIssue.actualAmountText)) && (
+                    <span
+                      className={`text-xs font-mono font-black px-2.5 py-2 rounded-xl border ${
+                        Math.abs(parseFloat(editingClientIssue.actualAmountText) - editingClientIssue.expectedAmount) >= 0.01
+                          ? 'bg-rose-100 text-rose-800 border-rose-300'
+                          : 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                      }`}
+                    >
+                      {parseFloat(editingClientIssue.actualAmountText) - editingClientIssue.expectedAmount >= 0 ? '+' : ''}
+                      ${(parseFloat(editingClientIssue.actualAmountText) - editingClientIssue.expectedAmount).toFixed(2)}
+                    </span>
+                  )}
+              </div>
+            </div>
+
+            {/* Comentario */}
+            <div className="space-y-1">
+              <label className="text-xs font-bold text-slate-700 block">
+                Comentario / Motivo:
+              </label>
+              <textarea
+                rows={3}
+                placeholder="Ej. Faltaron 5 bolillos, devolvió 2 piezas, el cliente pagó de menos, se revisará con repartidor..."
+                value={editingClientIssue.comment}
+                onChange={(e) => setEditingClientIssue(prev => prev ? { ...prev, comment: e.target.value } : prev)}
+                className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-xs font-medium text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-rose-500"
+              />
+            </div>
+
+            <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => {
+                  handleClearClientIssue(editingClientIssue.driverId, editingClientIssue.runKey, editingClientIssue.clientName);
+                  setEditingClientIssue(null);
+                }}
+                className="px-3 py-2 rounded-xl text-xs font-bold text-slate-500 hover:text-rose-700 hover:bg-rose-50 cursor-pointer"
+              >
+                Limpiar
+              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setEditingClientIssue(null)}
+                  className="px-4 py-2 rounded-xl text-xs font-bold text-slate-600 bg-slate-100 hover:bg-slate-200 cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSaveClientIssue}
+                  className={`px-4 py-2 rounded-xl text-xs font-black text-white shadow-md active:scale-95 transition-all cursor-pointer flex items-center gap-1.5 ${
+                    editingClientIssue.mismatch ? 'bg-rose-600 hover:bg-rose-700' : 'bg-slate-900 hover:bg-black'
+                  }`}
+                >
+                  <Check className="w-4 h-4" />
+                  <span>Guardar</span>
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       )}

@@ -1005,6 +1005,10 @@ function mercadoPagoDevPlugin(): Plugin {
                         driverId: s.driverId,
                         ...(s.shift ? { shift: s.shift } : {}),
                         settled: Boolean(s.settled),
+                        ...(typeof s.hasMismatch === 'boolean' ? { hasMismatch: s.hasMismatch } : {}),
+                        ...(s.deliveredAmount !== undefined ? { deliveredAmount: s.deliveredAmount } : {}),
+                        ...(typeof s.comment === 'string' ? { comment: s.comment } : {}),
+                        ...(s.clientIssues && typeof s.clientIssues === 'object' ? { clientIssues: s.clientIssues } : {}),
                         updatedAt: s.updatedAt || new Date().toISOString()
                       });
                     }

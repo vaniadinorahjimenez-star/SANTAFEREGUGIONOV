@@ -449,12 +449,28 @@ export interface VipOrder {
   updatedAt: string;
 }
 
+export interface DeliveryClientIssue {
+  runKey: string;
+  clientId: string;
+  clientName: string;
+  mismatch: boolean;
+  comment: string;
+  expectedAmount?: number;
+  actualAmount?: number;
+  updatedAt: string;
+}
+
 export interface DriverDaySettlement {
   id: string; // `${date}_${driverId}_${shift}`
   date: string; // YYYY-MM-DD
   driverId: 'osvaldo' | 'simon';
   shift?: DeliveryShift;
   settled: boolean;
+  hasMismatch?: boolean;
+  deliveredAmount?: number | null;
+  comment?: string;
+  clientIssues?: Record<string, DeliveryClientIssue>;
   updatedAt: string;
 }
+
 

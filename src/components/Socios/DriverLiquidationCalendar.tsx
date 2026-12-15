@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowLeft,
   Calendar,
   Camera,
@@ -15,8 +16,9 @@ import {
   RefreshCw,
   Store
 } from 'lucide-react';
-import { BakeryOrder, DeliveryShift, DriverCustomer, SaleTicket } from '../../types';
+import { BakeryOrder, DeliveryClientIssue, DeliveryShift, DriverCustomer, DriverDaySettlement, SaleTicket } from '../../types';
 import {
+  evaluateDriverShiftMismatch,
   formatLocalDate,
   getDailyDeliverySheet,
   getNormalizedDriverCustomerItems,
@@ -188,20 +190,28 @@ export const DriverLiquidationCalendar: React.FC<DriverLiquidationCalendarProps>
 
   const captureCardRef = useRef<HTMLDivElement | null>(null);
 
-  const [settlementMap, setSettlementMap] = useState<Record<string, boolean>>(() => {
-    const map: Record<string, boolean> = {};
+  const [settlementRecordsMap, setSettlementRecordsMap] = useState<Record<string, DriverDaySettlement>>(() => {
+    const map: Record<string, DriverDaySettlement> = {};
     loadDriverSettlements().forEach(s => {
-      if (s?.id) map[s.id] = Boolean(s.settled);
+      if (s?.id) map[s.id] = s;
     });
     return map;
   });
 
-  const refreshSettlementMap = useCallback(() => {
+  const settlementMap = useMemo<Record<string, boolean>>(() => {
     const map: Record<string, boolean> = {};
-    loadDriverSettlements().forEach(s => {
+    (Object.values(settlementRecordsMap) as DriverDaySettlement[]).forEach(s => {
       if (s?.id) map[s.id] = Boolean(s.settled);
     });
-    setSettlementMap(map);
+    return map;
+  }, [settlementRecordsMap]);
+
+  const refreshSettlementMap = useCallback(() => {
+    const map: Record<string, DriverDaySettlement> = {};
+    loadDriverSettlements().forEach(s => {
+      if (s?.id) map[s.id] = s;
+    });
+    setSettlementRecordsMap(map);
   }, []);
 
   const triggerCloudSync = useCallback(async () => {
@@ -587,25 +597,21 @@ export const DriverLiquidationCalendar: React.FC<DriverLiquidationCalendarProps>
   const handleToggleShiftSettled = (driverId: 'osvaldo' | 'simon', shift: DeliveryShift) => {
     const key = `${selectedDate}_${driverId}_${shift}`;
     const nextSettled = !Boolean(settlementMap[key]);
-    setSettlementMap(prev => ({ ...prev, [key]: nextSettled }));
     const record = setDriverDaySettlementLocal(selectedDate, driverId, shift, nextSettled);
+    setSettlementRecordsMap(prev => ({ ...prev, [record.id]: record }));
     saveDriverSettlementToCloud(record).catch(() => {});
   };
 
   const handleToggleFullDaySettled = (driverId: 'osvaldo' | 'simon', breakdown: DriverDayBreakdown) => {
     const nextSettled = !breakdown.isFullySettled;
     const shifts: DeliveryShift[] = ['madrugada', 'manana', 'tarde'];
-    setSettlementMap(prev => {
-      const next = { ...prev };
-      shifts.forEach(sh => {
-        next[`${selectedDate}_${driverId}_${sh}`] = nextSettled;
-      });
-      return next;
-    });
+    const updated: Record<string, DriverDaySettlement> = {};
     shifts.forEach(sh => {
       const record = setDriverDaySettlementLocal(selectedDate, driverId, sh, nextSettled);
+      updated[record.id] = record;
       saveDriverSettlementToCloud(record).catch(() => {});
     });
+    setSettlementRecordsMap(prev => ({ ...prev, ...updated }));
   };
 
   const buildWhatsAppText = useCallback(() => {
@@ -921,13 +927,38 @@ export const DriverLiquidationCalendar: React.FC<DriverLiquidationCalendarProps>
                     <div className="divide-y divide-[#F4EFE7]">
                       {bd.shifts.map(sh => {
                         const hasActivity = sh.amount > 0 || sh.pieces > 0;
+                        const rec = settlementRecordsMap[`${selectedDate}_${bd.driverId}_${sh.shift}`];
+                        const shiftEval = evaluateDriverShiftMismatch(rec, sh.amount);
+                        const shiftComment = rec?.comment?.trim() || '';
+                        const clientIssuesList: DeliveryClientIssue[] = Object.values(rec?.clientIssues || {}) as DeliveryClientIssue[];
+
                         return (
-                          <div key={sh.shift} className="py-2.5 first:pt-0 last:pb-0">
+                          <div
+                            key={sh.shift}
+                            className={`py-2.5 first:pt-0 last:pb-0 transition-colors ${
+                              shiftEval.hasMismatch
+                                ? 'bg-rose-50/90 border-l-4 border-l-rose-600 px-2.5 -mx-2.5 rounded-lg my-1'
+                                : ''
+                            }`}
+                          >
                             <div className="flex items-center justify-between gap-3">
                               <div className="min-w-0">
-                                <p className="text-sm font-semibold text-[#1F1814]">
-                                  {sh.shortLabel}
-                                </p>
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <p className={`text-sm font-semibold ${shiftEval.hasMismatch ? 'text-rose-900' : 'text-[#1F1814]'}`}>
+                                    {sh.shortLabel}
+                                  </p>
+                                  {shiftEval.hasMismatch && (
+                                    <span className="inline-flex items-center gap-1 bg-rose-600 text-white text-[9.5px] font-black px-1.5 py-0.5 rounded uppercase">
+                                      <AlertTriangle className="w-2.5 h-2.5" />
+                                      <span>
+                                        NO COINCIDE
+                                        {shiftEval.amountDiff !== null
+                                          ? ` (${shiftEval.amountDiff > 0 ? '+' : ''}$${shiftEval.amountDiff.toFixed(2)})`
+                                          : ''}
+                                      </span>
+                                    </span>
+                                  )}
+                                </div>
                                 <p className="text-xs text-[#7A6B60] tabular-nums mt-0.5">
                                   {hasActivity ? (
                                     <>
@@ -944,13 +975,26 @@ export const DriverLiquidationCalendar: React.FC<DriverLiquidationCalendarProps>
                               </div>
 
                               <div className="flex items-center gap-2.5 shrink-0">
-                                <span
-                                  className={`text-base font-bold font-mono tabular-nums ${
-                                    hasActivity ? 'text-[#1F1814]' : 'text-[#B8ABA0]'
-                                  }`}
-                                >
-                                  {formatMoney(sh.amount)}
-                                </span>
+                                <div className="text-right">
+                                  <span
+                                    className={`text-base font-bold font-mono tabular-nums block ${
+                                      shiftEval.hasMismatch
+                                        ? 'text-rose-700'
+                                        : hasActivity
+                                        ? 'text-[#1F1814]'
+                                        : 'text-[#B8ABA0]'
+                                    }`}
+                                  >
+                                    {formatMoney(sh.amount)}
+                                  </span>
+                                  {rec?.deliveredAmount !== undefined && rec?.deliveredAmount !== null && (
+                                    <span className={`block text-[10px] font-mono font-bold leading-none ${
+                                      shiftEval.hasAmountMismatch ? 'text-rose-700' : 'text-emerald-700'
+                                    }`}>
+                                      Real: {formatMoney(Number(rec.deliveredAmount))}
+                                    </span>
+                                  )}
+                                </div>
                                 {!screenshotMode && hasActivity && (
                                   <button
                                     type="button"
@@ -972,6 +1016,34 @@ export const DriverLiquidationCalendar: React.FC<DriverLiquidationCalendarProps>
                                 )}
                               </div>
                             </div>
+
+                            {/* Comentarios y Diferencias del turno */}
+                            {(shiftEval.hasMismatch || shiftComment.length > 0 || clientIssuesList.length > 0) && (
+                              <div
+                                className={`mt-2 px-2.5 py-1.5 rounded-lg border text-[11px] space-y-1 ${
+                                  shiftEval.hasMismatch
+                                    ? 'bg-rose-100/80 border-rose-300 text-rose-950'
+                                    : 'bg-amber-50 border-amber-200 text-amber-950'
+                                }`}
+                              >
+                                {shiftComment && (
+                                  <div className="font-semibold">
+                                    {shiftEval.hasMismatch ? '🔴' : '💬'} {shiftComment}
+                                  </div>
+                                )}
+                                {clientIssuesList.map(ci => {
+                                  const hasAct = ci.actualAmount !== undefined && ci.actualAmount !== null;
+                                  const cDiff = hasAct && ci.expectedAmount !== undefined ? Number(ci.actualAmount) - Number(ci.expectedAmount) : null;
+                                  const cMis = Boolean(ci.mismatch) || (cDiff !== null && Math.abs(cDiff) >= 0.01);
+                                  return (
+                                    <div key={ci.runKey} className={cMis ? 'text-rose-900 font-bold' : 'text-slate-700'}>
+                                      {cMis ? '🔴' : '💬'} <strong>{ci.clientName}:</strong> {ci.comment || 'No coincide'}
+                                      {cDiff !== null && ` (Real ${formatMoney(Number(ci.actualAmount))})`}
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            )}
 
                             {/* Optional client-by-client breakdown inside each shift */}
                             {showClientDetails && sh.clients.length > 0 && (
