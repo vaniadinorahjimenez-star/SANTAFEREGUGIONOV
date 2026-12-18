@@ -4,7 +4,9 @@
  * Security & Isolation Guarantees:
  * - Completely separate from El Refugio and Zakia counter terminals (zero shared config or state).
  * - Private credentials are read EXCLUSIVELY from server-side process.env (never from browser payloads).
- * - Targets dedicated Newland N950 terminal (SN: NCD600532942) with auto-discovery fallback.
+ * - Strictly pinned to dedicated Newland N950 terminal (SN: NCD600532942) — never routes to other terminals.
+ * - Supports primary MP_AUTOCOBRO_ACCESS_TOKEN and automatic server-side OAuth fallback via
+ *   MP_AUTOCOBRO_CLIENT_ID + MP_AUTOCOBRO_CLIENT_SECRET.
  */
 
 import { handleMercadoPagoProxyAction } from './mercadoPagoProxy.js';
@@ -12,14 +14,26 @@ import { handleMercadoPagoProxyAction } from './mercadoPagoProxy.js';
 export const AUTOCOBRO_DEFAULT_SERIAL = 'NCD600532942';
 export const AUTOCOBRO_DEFAULT_DEVICE_ID = 'NEWLAND_N950__N950NCD600532942';
 
+const MP_OAUTH_TOKEN_URL = 'https://api.mercadopago.com/oauth/token';
+
 let cachedResolvedDeviceId = '';
 let cachedDeviceLookupAt = 0;
+
+let cachedOAuthToken = '';
+let cachedOAuthTokenExpiresAt = 0;
 
 function sanitizeToken(raw) {
   return String(raw || '')
     .trim()
     .replace(/^Bearer\s+/i, '')
     .replace(/^['"]|['"]$/g, '');
+}
+
+function sanitizeId(raw, maxLen = 120) {
+  return String(raw || '')
+    .trim()
+    .replace(/[^a-zA-Z0-9_-]/g, '')
+    .slice(0, maxLen);
 }
 
 /**
@@ -46,8 +60,10 @@ function getServerCredentials() {
   const configuredDeviceId = normalizeAutocobroDeviceId(
     process.env.MP_AUTOCOBRO_DEVICE_ID || AUTOCOBRO_DEFAULT_DEVICE_ID
   );
-  const publicKey = String(process.env.MP_AUTOCOBRO_PUBLIC_KEY || '').trim();
-  const clientId = String(process.env.MP_AUTOCOBRO_CLIENT_ID || '').trim();
+  const publicKey = sanitizeToken(process.env.MP_AUTOCOBRO_PUBLIC_KEY);
+  const clientId = sanitizeToken(process.env.MP_AUTOCOBRO_CLIENT_ID);
+  const clientSecret = sanitizeToken(process.env.MP_AUTOCOBRO_CLIENT_SECRET);
+  const hasOAuthClientCreds = Boolean(clientId && clientSecret);
 
   return {
     accessToken,
@@ -56,21 +72,84 @@ function getServerCredentials() {
     configuredDeviceId,
     publicKeyConfigured: Boolean(publicKey),
     clientIdConfigured: Boolean(clientId),
+    clientSecretConfigured: Boolean(clientSecret),
+    hasOAuthClientCreds,
+    clientId,
+    clientSecret,
   };
+}
+
+/**
+ * Resolves a valid server-side Mercado Pago Bearer token for Caja Rápida.
+ * Uses MP_AUTOCOBRO_ACCESS_TOKEN first; if missing or rejected (forceRefreshOAuth),
+ * exchanges MP_AUTOCOBRO_CLIENT_ID + MP_AUTOCOBRO_CLIENT_SECRET via Mercado Pago OAuth.
+ */
+async function resolveAutocobroAccessToken(forceRefreshOAuth = false) {
+  const creds = getServerCredentials();
+
+  if (!forceRefreshOAuth && creds.hasCompleteToken) {
+    return creds.accessToken;
+  }
+
+  if (!creds.hasOAuthClientCreds) {
+    return '';
+  }
+
+  const now = Date.now();
+  if (!forceRefreshOAuth && cachedOAuthToken && now < cachedOAuthTokenExpiresAt - 60_000) {
+    return cachedOAuthToken;
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5500);
+  try {
+    const res = await fetch(MP_OAUTH_TOKEN_URL, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify({
+        grant_type: 'client_credentials',
+        client_id: creds.clientId,
+        client_secret: creds.clientSecret,
+      }),
+      signal: controller.signal,
+    });
+    const data = await res.json().catch(() => ({}));
+    const token = sanitizeToken(data?.access_token);
+    if (res.ok && isCompleteAccessToken(token)) {
+      const expiresInSec = Number(data?.expires_in) || 21600;
+      cachedOAuthToken = token;
+      cachedOAuthTokenExpiresAt = now + expiresInSec * 1000;
+      return cachedOAuthToken;
+    }
+  } catch {
+    // OAuth fallback failed; caller handles missing/invalid token gracefully
+  } finally {
+    clearTimeout(timer);
+  }
+
+  return '';
 }
 
 export function getAutocobroMercadoPagoStatus() {
   const creds = getServerCredentials();
+  const isReady = creds.hasCompleteToken || creds.hasOAuthClientCreds;
   const missingEnvVars = [];
-  if (!creds.hasToken || !creds.hasCompleteToken) {
+  if (!isReady) {
     missingEnvVars.push('MP_AUTOCOBRO_ACCESS_TOKEN');
+    if (!creds.clientIdConfigured) missingEnvVars.push('MP_AUTOCOBRO_CLIENT_ID');
+    if (!creds.clientSecretConfigured) missingEnvVars.push('MP_AUTOCOBRO_CLIENT_SECRET');
   }
 
   return {
     statusCode: 200,
     body: {
-      configured: creds.hasCompleteToken,
-      tokenTruncated: creds.hasToken && !creds.hasCompleteToken,
+      configured: isReady,
+      tokenTruncated: creds.hasToken && !creds.hasCompleteToken && !creds.hasOAuthClientCreds,
+      publicKeyConfigured: creds.publicKeyConfigured,
+      clientCredentialsConfigured: creds.hasOAuthClientCreds,
       provider: 'mercadopago',
       model: 'Newland N950',
       serial: AUTOCOBRO_DEFAULT_SERIAL,
@@ -82,7 +161,7 @@ export function getAutocobroMercadoPagoStatus() {
 
 /**
  * Resolves the exact device ID registered under the Autocobro Mercado Pago account
- * matching SN NCD600532942 (in case Mercado Pago formats the prefix slightly differently).
+ * strictly matching SN NCD600532942 (never falling back to other counter terminals).
  */
 async function resolveAutocobroDeviceId(accessToken, preferredDeviceId, forceRefresh = false) {
   const now = Date.now();
@@ -105,13 +184,8 @@ async function resolveAutocobroDeviceId(accessToken, preferredDeviceId, forceRef
       cachedDeviceLookupAt = now;
       return cachedResolvedDeviceId;
     }
-    if (devices.length === 1 && devices[0]?.id) {
-      cachedResolvedDeviceId = String(devices[0].id);
-      cachedDeviceLookupAt = now;
-      return cachedResolvedDeviceId;
-    }
   } catch {
-    // Fall back to preferredDeviceId
+    // Fall back strictly to preferredDeviceId (NCD600532942)
   }
 
   return preferredDeviceId;
@@ -119,7 +193,9 @@ async function resolveAutocobroDeviceId(accessToken, preferredDeviceId, forceRef
 
 export async function createAutocobroPaymentIntent(payload = {}) {
   const creds = getServerCredentials();
-  if (!creds.hasCompleteToken) {
+  let accessToken = await resolveAutocobroAccessToken(false);
+
+  if (!accessToken) {
     return {
       statusCode: 200,
       body: {
@@ -129,8 +205,8 @@ export async function createAutocobroPaymentIntent(payload = {}) {
         deviceId: creds.configuredDeviceId,
         serial: AUTOCOBRO_DEFAULT_SERIAL,
         message: creds.hasToken
-          ? 'El Access Token de Mercado Pago para Caja Rápida está incompleto. Pega el Access Token completo en MP_AUTOCOBRO_ACCESS_TOKEN.'
-          : 'Falta configurar MP_AUTOCOBRO_ACCESS_TOKEN en las variables del servidor para cobrar en la terminal NCD600532942.',
+          ? 'El Access Token de Mercado Pago para Caja Rápida está incompleto. Guarda el Access Token completo en MP_AUTOCOBRO_ACCESS_TOKEN.'
+          : 'Falta configurar MP_AUTOCOBRO_ACCESS_TOKEN en las variables secretas del servidor para cobrar en la terminal NCD600532942.',
       },
     };
   }
@@ -148,19 +224,16 @@ export async function createAutocobroPaymentIntent(payload = {}) {
     };
   }
 
-  const reference = String(payload.reference || payload.folio || `AUTO-${Date.now()}`)
-    .replace(/[^a-zA-Z0-9_-]/g, '')
-    .slice(0, 50);
-
+  const reference = sanitizeId(payload.reference || payload.folio || `AUTO-${Date.now()}`, 50);
   const previousIntentId = payload.previous_intent_id
-    ? String(payload.previous_intent_id).trim().slice(0, 120)
+    ? sanitizeId(payload.previous_intent_id, 120)
     : undefined;
 
   let deviceId = cachedResolvedDeviceId || creds.configuredDeviceId;
 
   let result = await handleMercadoPagoProxyAction({
     action: 'create_intent',
-    access_token: creds.accessToken,
+    access_token: accessToken,
     device_id: deviceId,
     amount: numAmount,
     reference,
@@ -168,14 +241,31 @@ export async function createAutocobroPaymentIntent(payload = {}) {
     print_on_terminal: payload.print_on_terminal !== false,
   });
 
+  // If primary token returned 401 and OAuth client credentials exist, refresh via OAuth once and retry
+  if (result.statusCode === 401 && creds.hasOAuthClientCreds) {
+    const refreshedToken = await resolveAutocobroAccessToken(true);
+    if (refreshedToken && refreshedToken !== accessToken) {
+      accessToken = refreshedToken;
+      result = await handleMercadoPagoProxyAction({
+        action: 'create_intent',
+        access_token: accessToken,
+        device_id: deviceId,
+        amount: numAmount,
+        reference,
+        previous_intent_id: previousIntentId,
+        print_on_terminal: payload.print_on_terminal !== false,
+      });
+    }
+  }
+
   // If device ID prefix differed on first call (e.g., 404 device not found), auto-discover NCD600532942 once and retry
   if (result.statusCode === 404 || String(result?.body?.error_message || '').toLowerCase().includes('device')) {
-    const discovered = await resolveAutocobroDeviceId(creds.accessToken, deviceId, true);
+    const discovered = await resolveAutocobroDeviceId(accessToken, deviceId, true);
     if (discovered && discovered !== deviceId) {
       deviceId = discovered;
       result = await handleMercadoPagoProxyAction({
         action: 'create_intent',
-        access_token: creds.accessToken,
+        access_token: accessToken,
         device_id: deviceId,
         amount: numAmount,
         reference,
@@ -197,7 +287,8 @@ export async function createAutocobroPaymentIntent(payload = {}) {
 
 export async function checkAutocobroPaymentIntent(payload = {}) {
   const creds = getServerCredentials();
-  if (!creds.hasCompleteToken) {
+  const accessToken = await resolveAutocobroAccessToken(false);
+  if (!accessToken) {
     return {
       statusCode: 503,
       body: {
@@ -208,15 +299,15 @@ export async function checkAutocobroPaymentIntent(payload = {}) {
     };
   }
 
-  const intentId = String(payload.intent_id || '').trim().slice(0, 120);
-  const reference = String(payload.reference || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 50);
+  const intentId = sanitizeId(payload.intent_id, 120);
+  const reference = sanitizeId(payload.reference, 50);
   const amount = Number(payload.amount || 0);
   const serverCreatedAt = Number(payload.server_created_at || 0) || undefined;
   const deviceId = cachedResolvedDeviceId || creds.configuredDeviceId;
 
   const result = await handleMercadoPagoProxyAction({
     action: 'check_intent',
-    access_token: creds.accessToken,
+    access_token: accessToken,
     device_id: deviceId,
     intent_id: intentId,
     reference,
@@ -233,19 +324,20 @@ export async function checkAutocobroPaymentIntent(payload = {}) {
 
 export async function cancelAutocobroPaymentIntent(payload = {}) {
   const creds = getServerCredentials();
-  if (!creds.hasCompleteToken) {
+  const accessToken = await resolveAutocobroAccessToken(false);
+  if (!accessToken) {
     return {
       statusCode: 200,
       body: { status: 'NO_ACTIVE_INTENT' },
     };
   }
 
-  const intentId = String(payload.intent_id || '').trim().slice(0, 120);
+  const intentId = sanitizeId(payload.intent_id, 120);
   const deviceId = cachedResolvedDeviceId || creds.configuredDeviceId;
 
   const result = await handleMercadoPagoProxyAction({
     action: 'cancel_intent',
-    access_token: creds.accessToken,
+    access_token: accessToken,
     device_id: deviceId,
     intent_id: intentId || undefined,
   });
@@ -258,7 +350,8 @@ export async function cancelAutocobroPaymentIntent(payload = {}) {
 
 export async function diagnoseAutocobroMercadoPago() {
   const creds = getServerCredentials();
-  if (!creds.hasCompleteToken) {
+  const accessToken = await resolveAutocobroAccessToken(false);
+  if (!accessToken) {
     return {
       statusCode: 200,
       body: {
@@ -275,7 +368,7 @@ export async function diagnoseAutocobroMercadoPago() {
 
   const res = await handleMercadoPagoProxyAction({
     action: 'diagnose',
-    access_token: creds.accessToken,
+    access_token: accessToken,
   });
   const devices = Array.isArray(res?.body?.devices) ? res.body.devices : [];
   const matched = devices.find((d) => String(d?.id || '').toUpperCase().includes(AUTOCOBRO_DEFAULT_SERIAL));

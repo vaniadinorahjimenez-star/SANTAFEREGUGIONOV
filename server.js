@@ -19,6 +19,7 @@ import {
   cancelAutocobroPaymentIntent,
   diagnoseAutocobroMercadoPago
 } from './server/autocobroMercadoPagoProxy.js';
+import { handleSalesAgentRequest } from './server/salesAgentHandler.js';
 import {
   getSupabaseStatus,
   getSupabasePublicConfig,
@@ -1383,6 +1384,16 @@ app.post('/api/autocobro-mp/cancel-intent', async (req, res) => {
     return res.status(result.statusCode || 200).json(result.body);
   } catch (err) {
     return res.status(500).json({ error: 'AUTOCOBRO_MP_ERROR', message: err.message });
+  }
+});
+
+// 7. Agente de Ventas IA para Historial y Caja (server-side Gemini Interactions API)
+app.post('/api/sales-agent', async (req, res) => {
+  try {
+    const result = await handleSalesAgentRequest(req.body || {});
+    return res.status(result.statusCode || 200).json(result.body);
+  } catch (err) {
+    return res.status(500).json({ ok: false, error: err?.message || 'Error interno en el agente' });
   }
 });
 

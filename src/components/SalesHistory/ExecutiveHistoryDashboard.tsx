@@ -6,7 +6,8 @@ import {
   Printer,
   FileSpreadsheet,
   ArrowUpRight,
-  ChevronDown
+  ChevronDown,
+  Sparkles
 } from 'lucide-react';
 import {
   ResponsiveContainer,
@@ -37,6 +38,7 @@ import {
 import { CashVarianceQuickPanel } from './CashVarianceQuickPanel';
 import { AverageTicketStatsPanel } from './AverageTicketStatsPanel';
 import { OutflowsPayrollPanel } from './OutflowsPayrollPanel';
+import { SalesHistoryAgentPanel } from './SalesHistoryAgentPanel';
 import {
   extractTicketDate,
   extractOrderDate,
@@ -207,6 +209,7 @@ export const ExecutiveHistoryDashboard: React.FC<ExecutiveHistoryDashboardProps>
   const monthCacheRef = useRef<Map<string, HistoryMonthDataset>>(new Map());
   const [cloudMonthData, setCloudMonthData] = useState<HistoryMonthDataset | null>(null);
   const [isLoadingMonth, setIsLoadingMonth] = useState<boolean>(false);
+  const [isAgentOpen, setIsAgentOpen] = useState<boolean>(false);
 
   const monthKey = `${viewYear}-${String(viewMonthIdx + 1).padStart(2, '0')}`;
 
@@ -976,6 +979,20 @@ export const ExecutiveHistoryDashboard: React.FC<ExecutiveHistoryDashboardProps>
           <div className="flex items-center gap-1.5">
             <button
               type="button"
+              id="open-sales-agent-header-btn"
+              onClick={() => setIsAgentOpen((v) => !v)}
+              className={`px-2.5 py-1.5 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors border ${
+                isAgentOpen
+                  ? 'bg-amber-400 border-amber-500 text-slate-950'
+                  : 'bg-amber-50 hover:bg-amber-100 border-amber-300 text-amber-950'
+              }`}
+              title="Preguntar al Agente de Ventas y Caja"
+            >
+              <Sparkles className="w-3.5 h-3.5 text-amber-700" />
+              <span>Agente</span>
+            </button>
+            <button
+              type="button"
               id="cloud-sync-btn"
               onClick={onSyncCloud}
               disabled={isSyncingCloud}
@@ -1008,6 +1025,17 @@ export const ExecutiveHistoryDashboard: React.FC<ExecutiveHistoryDashboardProps>
           </div>
         </div>
       </div>
+
+      {/* AGENTE DE CONSULTAS DE VENTAS Y CAJA (IA CON DATOS REALES) */}
+      <SalesHistoryAgentPanel
+        tickets={mergedTickets}
+        orders={mergedOrders}
+        vipOrders={mergedVipOrders}
+        outflows={mergedOutflows}
+        branchScope={branchScope}
+        isOpen={isAgentOpen}
+        onToggleOpen={setIsAgentOpen}
+      />
 
       {/* FILA 1: CALENDARIO ESTILO GOOGLE FLIGHTS (IZQ) + MONTOS EJECUTIVOS (DER) */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-stretch">

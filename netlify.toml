@@ -7,7 +7,7 @@
   SECRETS_SCAN_ENABLED = "false"
   SECRETS_SCAN_SMART_DETECTION_ENABLED = "false"
   SECRETS_SCAN_OMIT_PATHS = "dist,dist/*,public,netlify,src"
-  SECRETS_SCAN_OMIT_KEYS = "MP_ACCESS_TOKEN,MP_PUBLIC_KEY,MP_CLIENT_SECRET,MP_CLIENT_ID,MP_TERMINAL_DEVICE_ID,GEMINI_API_KEY,APP_URL,VITE_*,*"
+  SECRETS_SCAN_OMIT_KEYS = "MP_ACCESS_TOKEN,MP_PUBLIC_KEY,MP_CLIENT_SECRET,MP_CLIENT_ID,MP_TERMINAL_DEVICE_ID,MP_AUTOCOBRO_ACCESS_TOKEN,MP_AUTOCOBRO_PUBLIC_KEY,MP_AUTOCOBRO_CLIENT_ID,MP_AUTOCOBRO_CLIENT_SECRET,MP_AUTOCOBRO_DEVICE_ID,GEMINI_API_KEY,APP_URL,VITE_*,*"
   NODE_VERSION = "22"
   NETLIFY_USE_BUN = "false"
 
@@ -17,6 +17,11 @@
 [[redirects]]
   from = "/api/pagar"
   to = "/.netlify/functions/pagar"
+  status = 200
+
+[[redirects]]
+  from = "/api/autocobro-mp/*"
+  to = "/.netlify/functions/autocobro-mp/:splat"
   status = 200
 
 [[redirects]]

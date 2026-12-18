@@ -1,3 +1,4 @@
+import 'dotenv/config';
 import fs from 'fs';
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
@@ -19,6 +20,7 @@ import {
   cancelAutocobroPaymentIntent,
   diagnoseAutocobroMercadoPago
 } from './server/autocobroMercadoPagoProxy.js';
+import { handleSalesAgentRequest } from './server/salesAgentHandler.js';
 import {
   getSupabaseStatus,
   getSupabasePublicConfig,
@@ -246,6 +248,40 @@ function mercadoPagoDevPlugin(): Plugin {
             res.writeHead(500, headers);
             return res.end(JSON.stringify({ error: 'AUTOCOBRO_MP_DEV_ERROR', message: err?.message || 'error' }));
           }
+        }
+
+        // Endpoint Agente de Ventas IA para Historial y Caja (Desarrollo local)
+        if (req.url && req.url.split('?')[0] === '/api/sales-agent') {
+          const headers = {
+            'Content-Type': 'application/json; charset=utf-8',
+            'Cache-Control': 'no-store'
+          };
+          if (req.method === 'OPTIONS') {
+            res.writeHead(204, {
+              ...headers,
+              'Access-Control-Allow-Methods': 'POST, OPTIONS',
+              'Access-Control-Allow-Headers': 'Content-Type'
+            });
+            return res.end();
+          }
+          if (req.method !== 'POST') {
+            res.writeHead(405, headers);
+            return res.end(JSON.stringify({ ok: false, error: 'Método no permitido' }));
+          }
+          let bodyStr = '';
+          req.on('data', chunk => { bodyStr += chunk; });
+          req.on('end', async () => {
+            try {
+              const payload = bodyStr ? JSON.parse(bodyStr) : {};
+              const result = await handleSalesAgentRequest(payload);
+              res.writeHead(result.statusCode || 200, headers);
+              return res.end(JSON.stringify(result.body));
+            } catch (err: any) {
+              res.writeHead(500, headers);
+              return res.end(JSON.stringify({ ok: false, error: err?.message || 'Error interno en el agente' }));
+            }
+          });
+          return;
         }
 
         // Endpoint de configuración pública de Pusher (Desarrollo local)
