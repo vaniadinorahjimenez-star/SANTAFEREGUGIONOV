@@ -43,8 +43,8 @@ let cachedSupabaseData = null;
 let cachedSupabaseAt = 0;
 
 function getGeminiClient() {
-  const apiKey = String(process.env.GEMINI_API_KEY || '').trim();
-  if (!apiKey) return null;
+  const apiKey = String(process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || '').trim();
+  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') return null;
   return new GoogleGenAI({
     apiKey,
     httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
@@ -545,7 +545,7 @@ export async function handleSalesAgentRequest(payload = {}) {
       statusCode: 503,
       body: {
         ok: false,
-        error: 'Falta configurar GEMINI_API_KEY en Settings → Secrets del servidor para activar el Agente de Ventas.',
+        error: 'Falta agregar la variable GEMINI_API_KEY en Netlify (Site configuration → Environment variables) o en Settings → Secrets y volver a desplegar.',
       },
     };
   }
@@ -637,13 +637,16 @@ export async function handleSalesAgentRequest(payload = {}) {
     };
   } catch (err) {
     const status = Number(err?.status || err?.statusCode || 500);
-    const rawMsg = String(err?.message || 'Error al consultar al agente de ventas');
+    const rawDetail = `${String(err?.message || '')} ${typeof err?.body === 'string' ? err.body : JSON.stringify(err?.body || '')}`;
+    const lower = rawDetail.toLowerCase();
     let friendly = 'No se pudo conectar con el asistente en este momento. Intenta de nuevo en unos segundos.';
 
-    if (status === 403 || status === 400 && rawMsg.toLowerCase().includes('api_key')) {
-      friendly = 'La clave de Gemini (GEMINI_API_KEY) en Settings → Secrets no es válida o no tiene permisos.';
+    if (lower.includes('service_disabled') || lower.includes('generativelanguage.googleapis.com')) {
+      friendly = 'La API de Gemini aún no está activada en ese proyecto de Google Cloud. Crea una clave nueva en aistudio.google.com/apikey y guárdala en GEMINI_API_KEY.';
+    } else if (status === 403 || (status === 400 && lower.includes('api_key'))) {
+      friendly = 'La clave de Gemini (GEMINI_API_KEY) no es válida o no tiene permisos. Verifica tu clave en Settings → Secrets o en Netlify → Environment variables.';
     } else if (status === 429) {
-      friendly = 'Se alcanzó el límite temporal de consultas. Espera unos segundos o revisa tu cuota en Settings → Secrets.';
+      friendly = 'Se alcanzó el límite temporal de consultas. Espera unos segundos o revisa tu cuota de Gemini API.';
     }
 
     return {

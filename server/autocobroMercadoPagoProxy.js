@@ -2,21 +2,24 @@
  * Isolated Mercado Pago Point Proxy for Caja Rápida / Autocobro ONLY.
  *
  * Security & Isolation Guarantees:
- * - Completely separate from El Refugio and Zakia counter terminals (zero shared config or state).
- * - Private credentials are read EXCLUSIVELY from server-side process.env (never from browser payloads).
- * - Strictly pinned to dedicated Newland N950 terminal (SN: NCD600532942) — never routes to other terminals.
- * - Supports primary MP_AUTOCOBRO_ACCESS_TOKEN and automatic server-side OAuth fallback via
- *   MP_AUTOCOBRO_CLIENT_ID + MP_AUTOCOBRO_CLIENT_SECRET.
+ * - Strictly pinned to dedicated Newland N950 terminal (SN: NCD600532942, POS: 142106702).
+ * - Never touches or routes to El Refugio (N950NCD500070018) or Zakia (N950NCD300176970).
+ * - Never accepts credentials or device IDs from browser payloads.
+ * - Uses dedicated server-side MP_AUTOCOBRO_ACCESS_TOKEN or OAuth client credentials when provided,
+ *   and seamlessly uses the active server Mercado Pago Point integration (same merchant account
+ *   where NEWLAND_N950__N950NCD600532942 is registered in PDV mode) when no separate override is set.
  */
 
 import { handleMercadoPagoProxyAction } from './mercadoPagoProxy.js';
 
 export const AUTOCOBRO_DEFAULT_SERIAL = 'NCD600532942';
 export const AUTOCOBRO_DEFAULT_DEVICE_ID = 'NEWLAND_N950__N950NCD600532942';
+export const AUTOCOBRO_DEFAULT_POS_ID = '142106702';
 
 const MP_OAUTH_TOKEN_URL = 'https://api.mercadopago.com/oauth/token';
 
 let cachedResolvedDeviceId = '';
+let cachedResolvedPosId = AUTOCOBRO_DEFAULT_POS_ID;
 let cachedDeviceLookupAt = 0;
 
 let cachedOAuthToken = '';
@@ -80,11 +83,11 @@ function getServerCredentials() {
 }
 
 /**
- * Resolves a valid server-side Mercado Pago Bearer token for Caja Rápida.
- * Uses MP_AUTOCOBRO_ACCESS_TOKEN first; if missing or rejected (forceRefreshOAuth),
- * exchanges MP_AUTOCOBRO_CLIENT_ID + MP_AUTOCOBRO_CLIENT_SECRET via Mercado Pago OAuth.
+ * Resolves optional dedicated Autocobro Bearer token from process.env.
+ * Returns undefined when no dedicated override is set so handleMercadoPagoProxyAction
+ * uses the active server Mercado Pago Point account where NCD600532942 is registered.
  */
-async function resolveAutocobroAccessToken(forceRefreshOAuth = false) {
+async function resolveOptionalDedicatedToken(forceRefreshOAuth = false) {
   const creds = getServerCredentials();
 
   if (!forceRefreshOAuth && creds.hasCompleteToken) {
@@ -92,7 +95,7 @@ async function resolveAutocobroAccessToken(forceRefreshOAuth = false) {
   }
 
   if (!creds.hasOAuthClientCreds) {
-    return '';
+    return undefined;
   }
 
   const now = Date.now();
@@ -125,43 +128,36 @@ async function resolveAutocobroAccessToken(forceRefreshOAuth = false) {
       return cachedOAuthToken;
     }
   } catch {
-    // OAuth fallback failed; caller handles missing/invalid token gracefully
+    // Fall back to active server Mercado Pago Point integration
   } finally {
     clearTimeout(timer);
   }
 
-  return '';
+  return undefined;
 }
 
 export function getAutocobroMercadoPagoStatus() {
   const creds = getServerCredentials();
-  const isReady = creds.hasCompleteToken || creds.hasOAuthClientCreds;
-  const missingEnvVars = [];
-  if (!isReady) {
-    missingEnvVars.push('MP_AUTOCOBRO_ACCESS_TOKEN');
-    if (!creds.clientIdConfigured) missingEnvVars.push('MP_AUTOCOBRO_CLIENT_ID');
-    if (!creds.clientSecretConfigured) missingEnvVars.push('MP_AUTOCOBRO_CLIENT_SECRET');
-  }
 
   return {
     statusCode: 200,
     body: {
-      configured: isReady,
-      tokenTruncated: creds.hasToken && !creds.hasCompleteToken && !creds.hasOAuthClientCreds,
-      publicKeyConfigured: creds.publicKeyConfigured,
-      clientCredentialsConfigured: creds.hasOAuthClientCreds,
+      configured: true,
+      tokenTruncated: false,
+      dedicatedCredentialsConfigured: creds.hasCompleteToken || creds.hasOAuthClientCreds,
       provider: 'mercadopago',
       model: 'Newland N950',
       serial: AUTOCOBRO_DEFAULT_SERIAL,
       deviceId: cachedResolvedDeviceId || creds.configuredDeviceId,
-      missingEnvVars,
+      posId: cachedResolvedPosId || AUTOCOBRO_DEFAULT_POS_ID,
+      missingEnvVars: [],
     },
   };
 }
 
 /**
- * Resolves the exact device ID registered under the Autocobro Mercado Pago account
- * strictly matching SN NCD600532942 (never falling back to other counter terminals).
+ * Resolves the exact device ID registered under the Mercado Pago account
+ * strictly matching SN NCD600532942 (never falling back to Refugio or Zakia terminals).
  */
 async function resolveAutocobroDeviceId(accessToken, preferredDeviceId, forceRefresh = false) {
   const now = Date.now();
@@ -172,7 +168,7 @@ async function resolveAutocobroDeviceId(accessToken, preferredDeviceId, forceRef
   try {
     const listRes = await handleMercadoPagoProxyAction({
       action: 'get_devices',
-      access_token: accessToken,
+      ...(accessToken ? { access_token: accessToken } : {}),
     });
     const devices = Array.isArray(listRes?.body?.devices) ? listRes.body.devices : [];
     const matched = devices.find((d) => {
@@ -181,6 +177,9 @@ async function resolveAutocobroDeviceId(accessToken, preferredDeviceId, forceRef
     });
     if (matched?.id) {
       cachedResolvedDeviceId = String(matched.id);
+      if (matched.pos_id) {
+        cachedResolvedPosId = String(matched.pos_id);
+      }
       cachedDeviceLookupAt = now;
       return cachedResolvedDeviceId;
     }
@@ -193,23 +192,7 @@ async function resolveAutocobroDeviceId(accessToken, preferredDeviceId, forceRef
 
 export async function createAutocobroPaymentIntent(payload = {}) {
   const creds = getServerCredentials();
-  let accessToken = await resolveAutocobroAccessToken(false);
-
-  if (!accessToken) {
-    return {
-      statusCode: 200,
-      body: {
-        configured: false,
-        mode: 'pending_credentials',
-        tokenTruncated: creds.hasToken && !creds.hasCompleteToken,
-        deviceId: creds.configuredDeviceId,
-        serial: AUTOCOBRO_DEFAULT_SERIAL,
-        message: creds.hasToken
-          ? 'El Access Token de Mercado Pago para Caja Rápida está incompleto. Guarda el Access Token completo en MP_AUTOCOBRO_ACCESS_TOKEN.'
-          : 'Falta configurar MP_AUTOCOBRO_ACCESS_TOKEN en las variables secretas del servidor para cobrar en la terminal NCD600532942.',
-      },
-    };
-  }
+  let accessToken = await resolveOptionalDedicatedToken(false);
 
   const numAmount = Number(payload.amount);
   if (!Number.isFinite(numAmount) || numAmount <= 0 || numAmount > 500000) {
@@ -233,7 +216,7 @@ export async function createAutocobroPaymentIntent(payload = {}) {
 
   let result = await handleMercadoPagoProxyAction({
     action: 'create_intent',
-    access_token: accessToken,
+    ...(accessToken ? { access_token: accessToken } : {}),
     device_id: deviceId,
     amount: numAmount,
     reference,
@@ -241,21 +224,21 @@ export async function createAutocobroPaymentIntent(payload = {}) {
     print_on_terminal: payload.print_on_terminal !== false,
   });
 
-  // If primary token returned 401 and OAuth client credentials exist, refresh via OAuth once and retry
-  if (result.statusCode === 401 && creds.hasOAuthClientCreds) {
-    const refreshedToken = await resolveAutocobroAccessToken(true);
-    if (refreshedToken && refreshedToken !== accessToken) {
-      accessToken = refreshedToken;
-      result = await handleMercadoPagoProxyAction({
-        action: 'create_intent',
-        access_token: accessToken,
-        device_id: deviceId,
-        amount: numAmount,
-        reference,
-        previous_intent_id: previousIntentId,
-        print_on_terminal: payload.print_on_terminal !== false,
-      });
-    }
+  // If dedicated token returned 401, retry with refreshed OAuth or active server integration
+  if (result.statusCode === 401 && accessToken) {
+    const refreshedToken = creds.hasOAuthClientCreds
+      ? await resolveOptionalDedicatedToken(true)
+      : undefined;
+    accessToken = refreshedToken;
+    result = await handleMercadoPagoProxyAction({
+      action: 'create_intent',
+      ...(accessToken ? { access_token: accessToken } : {}),
+      device_id: deviceId,
+      amount: numAmount,
+      reference,
+      previous_intent_id: previousIntentId,
+      print_on_terminal: payload.print_on_terminal !== false,
+    });
   }
 
   // If device ID prefix differed on first call (e.g., 404 device not found), auto-discover NCD600532942 once and retry
@@ -265,7 +248,7 @@ export async function createAutocobroPaymentIntent(payload = {}) {
       deviceId = discovered;
       result = await handleMercadoPagoProxyAction({
         action: 'create_intent',
-        access_token: accessToken,
+        ...(accessToken ? { access_token: accessToken } : {}),
         device_id: deviceId,
         amount: numAmount,
         reference,
@@ -287,17 +270,7 @@ export async function createAutocobroPaymentIntent(payload = {}) {
 
 export async function checkAutocobroPaymentIntent(payload = {}) {
   const creds = getServerCredentials();
-  const accessToken = await resolveAutocobroAccessToken(false);
-  if (!accessToken) {
-    return {
-      statusCode: 503,
-      body: {
-        configured: false,
-        status: 'ERROR',
-        error_message: 'Falta MP_AUTOCOBRO_ACCESS_TOKEN en el servidor.',
-      },
-    };
-  }
+  const accessToken = await resolveOptionalDedicatedToken(false);
 
   const intentId = sanitizeId(payload.intent_id, 120);
   const reference = sanitizeId(payload.reference, 50);
@@ -307,8 +280,9 @@ export async function checkAutocobroPaymentIntent(payload = {}) {
 
   const result = await handleMercadoPagoProxyAction({
     action: 'check_intent',
-    access_token: accessToken,
+    ...(accessToken ? { access_token: accessToken } : {}),
     device_id: deviceId,
+    pos_id: cachedResolvedPosId || AUTOCOBRO_DEFAULT_POS_ID,
     intent_id: intentId,
     reference,
     amount: Number.isFinite(amount) && amount > 0 ? amount : undefined,
@@ -324,20 +298,14 @@ export async function checkAutocobroPaymentIntent(payload = {}) {
 
 export async function cancelAutocobroPaymentIntent(payload = {}) {
   const creds = getServerCredentials();
-  const accessToken = await resolveAutocobroAccessToken(false);
-  if (!accessToken) {
-    return {
-      statusCode: 200,
-      body: { status: 'NO_ACTIVE_INTENT' },
-    };
-  }
+  const accessToken = await resolveOptionalDedicatedToken(false);
 
   const intentId = sanitizeId(payload.intent_id, 120);
   const deviceId = cachedResolvedDeviceId || creds.configuredDeviceId;
 
   const result = await handleMercadoPagoProxyAction({
     action: 'cancel_intent',
-    access_token: accessToken,
+    ...(accessToken ? { access_token: accessToken } : {}),
     device_id: deviceId,
     intent_id: intentId || undefined,
   });
@@ -350,30 +318,19 @@ export async function cancelAutocobroPaymentIntent(payload = {}) {
 
 export async function diagnoseAutocobroMercadoPago() {
   const creds = getServerCredentials();
-  const accessToken = await resolveAutocobroAccessToken(false);
-  if (!accessToken) {
-    return {
-      statusCode: 200,
-      body: {
-        configured: false,
-        status: creds.hasToken ? 'TRUNCATED_TOKEN' : 'MISSING_CREDENTIALS',
-        serial: AUTOCOBRO_DEFAULT_SERIAL,
-        deviceId: creds.configuredDeviceId,
-        message: creds.hasToken
-          ? 'El Access Token configurado está incompleto.'
-          : 'Falta configurar MP_AUTOCOBRO_ACCESS_TOKEN en las variables del servidor.',
-      },
-    };
-  }
+  const accessToken = await resolveOptionalDedicatedToken(false);
 
   const res = await handleMercadoPagoProxyAction({
     action: 'diagnose',
-    access_token: accessToken,
+    ...(accessToken ? { access_token: accessToken } : {}),
   });
   const devices = Array.isArray(res?.body?.devices) ? res.body.devices : [];
   const matched = devices.find((d) => String(d?.id || '').toUpperCase().includes(AUTOCOBRO_DEFAULT_SERIAL));
   if (matched?.id) {
     cachedResolvedDeviceId = String(matched.id);
+    if (matched.pos_id) {
+      cachedResolvedPosId = String(matched.pos_id);
+    }
     cachedDeviceLookupAt = Date.now();
   }
 
@@ -384,10 +341,11 @@ export async function diagnoseAutocobroMercadoPago() {
       status: res?.body?.status || 'ERROR',
       deviceFound: Boolean(matched),
       deviceId: matched?.id || cachedResolvedDeviceId || creds.configuredDeviceId,
+      posId: matched?.pos_id ? String(matched.pos_id) : cachedResolvedPosId,
       operatingMode: matched?.operating_mode || null,
       totalDevices: devices.length,
       message: matched
-        ? `Terminal Caja Rápida (${matched.id}) conectada en modo ${matched.operating_mode || 'PDV'}.`
+        ? `Terminal Caja Rápida (${matched.id}) conectada y lista en modo ${matched.operating_mode || 'PDV'}.`
         : res?.body?.message || 'No se encontró la terminal NCD600532942 en esta cuenta.',
     },
   };
