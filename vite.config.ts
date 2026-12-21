@@ -21,6 +21,7 @@ import {
   diagnoseAutocobroMercadoPago
 } from './server/autocobroMercadoPagoProxy.js';
 import { handleSalesAgentRequest } from './server/salesAgentHandler.js';
+import { handleRepartosAgentRequest } from './server/repartosAgentHandler.js';
 import {
   getSupabaseStatus,
   getSupabasePublicConfig,
@@ -279,6 +280,40 @@ function mercadoPagoDevPlugin(): Plugin {
             } catch (err: any) {
               res.writeHead(500, headers);
               return res.end(JSON.stringify({ ok: false, error: err?.message || 'Error interno en el agente' }));
+            }
+          });
+          return;
+        }
+
+        // Endpoint Asistente IA para Módulo de Repartos (Desarrollo local)
+        if (req.url && req.url.split('?')[0] === '/api/repartos-agent') {
+          const headers = {
+            'Content-Type': 'application/json; charset=utf-8',
+            'Cache-Control': 'no-store'
+          };
+          if (req.method === 'OPTIONS') {
+            res.writeHead(204, {
+              ...headers,
+              'Access-Control-Allow-Methods': 'POST, OPTIONS',
+              'Access-Control-Allow-Headers': 'Content-Type'
+            });
+            return res.end();
+          }
+          if (req.method !== 'POST') {
+            res.writeHead(405, headers);
+            return res.end(JSON.stringify({ ok: false, error: 'Método no permitido' }));
+          }
+          let bodyStr = '';
+          req.on('data', chunk => { bodyStr += chunk; });
+          req.on('end', async () => {
+            try {
+              const payload = bodyStr ? JSON.parse(bodyStr) : {};
+              const result = await handleRepartosAgentRequest(payload);
+              res.writeHead(result.statusCode || 200, headers);
+              return res.end(JSON.stringify(result.body));
+            } catch (err: any) {
+              res.writeHead(500, headers);
+              return res.end(JSON.stringify({ ok: false, error: err?.message || 'Error interno en el asistente de repartos' }));
             }
           });
           return;

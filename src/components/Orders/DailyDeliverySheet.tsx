@@ -77,6 +77,7 @@ import {
 import { broadcastDailyDeliveryPusher, syncWithCloud, notifyCloudDeletion, syncDailyDeliveriesFromCloud, saveDriverSettlementToCloud, onCloudSyncUpdated } from '../../services/cloudSyncService';
 import { DeliveryComparisonChart } from './DeliveryComparisonChart';
 import { DriverTotalsSummaryPanel } from './DriverTotalsSummaryPanel';
+import { RepartosAgentPanel } from './RepartosAgentPanel';
 
 interface DailyDeliverySheetProps {
   driverCustomers: DriverCustomer[];
@@ -152,6 +153,8 @@ export const DailyDeliverySheet: React.FC<DailyDeliverySheetProps> = ({
   const [viewLayout, setViewLayout] = useState<'dual_cotejo' | 'tabla_excel' | 'grafica_estadisticas'>('dual_cotejo');
   // Clientes con variedad de panes expandidos (para que las filas se mantengan delgadas y sobrias por defecto)
   const [expandedClients, setExpandedClients] = useState<Record<string, boolean>>({});
+  // Panel desplegable del Asistente de Repartos (IA)
+  const [isRepartosAgentOpen, setIsRepartosAgentOpen] = useState<boolean>(false);
 
   // Estado de liquidaciones, comentarios y control de diferencias ("No coincide") sincronizado en vivo
   const [settlementRecordsMap, setSettlementRecordsMap] = useState<Record<string, DriverDaySettlement>>(() => {
@@ -2158,6 +2161,20 @@ ${breadBreakdownText || '   • Sin piezas cargadas'}
                   <MessageSquare className="w-3 h-3" />
                   <span>Comentarios</span>
                 </button>
+                <button
+                  type="button"
+                  id="open-repartos-agent-header-btn"
+                  onClick={() => setIsRepartosAgentOpen(prev => !prev)}
+                  className={`text-[10px] font-bold px-2 py-0.5 rounded border flex items-center gap-1 cursor-pointer transition-colors ${
+                    isRepartosAgentOpen
+                      ? 'bg-slate-900 text-amber-300 border-slate-900 shadow-2xs'
+                      : 'bg-amber-50 hover:bg-amber-100 text-amber-900 border-amber-300'
+                  }`}
+                  title="Abrir Asistente de Repartos (IA)"
+                >
+                  <Sparkles className="w-3 h-3" />
+                  <span>Asistente</span>
+                </button>
               </div>
               <p className="text-[10.5px] text-slate-500 font-medium">
                 {targetDateInfo.fullLabel} • <span className="text-slate-800 font-bold">{deliveryShift === 'madrugada' ? 'Turno Madrugada' : (deliveryShift === 'manana' ? 'Turno Mañana' : 'Turno Tarde')}</span>
@@ -2321,6 +2338,16 @@ ${breadBreakdownText || '   • Sin piezas cargadas'}
           </button>
         </div>
       </div>
+
+      {/* ASISTENTE DE REPARTOS (IA) */}
+      <RepartosAgentPanel
+        driverCustomers={driverCustomers}
+        orders={orders}
+        selectedDate={selectedDate}
+        activeShift={deliveryShift}
+        isOpen={isRepartosAgentOpen}
+        onToggleOpen={setIsRepartosAgentOpen}
+      />
 
       {/* 2. BARRA COMPACTA DE CONSOLIDADOS POR REPARTIDOR Y TOTAL */}
       <div className="bg-white rounded-xl p-1.5 sm:p-2 shadow-2xs border border-slate-200 flex flex-wrap items-center justify-between gap-2">

@@ -20,6 +20,7 @@ import {
   diagnoseAutocobroMercadoPago
 } from './server/autocobroMercadoPagoProxy.js';
 import { handleSalesAgentRequest } from './server/salesAgentHandler.js';
+import { handleRepartosAgentRequest } from './server/repartosAgentHandler.js';
 import {
   getSupabaseStatus,
   getSupabasePublicConfig,
@@ -1394,6 +1395,16 @@ app.post('/api/sales-agent', async (req, res) => {
     return res.status(result.statusCode || 200).json(result.body);
   } catch (err) {
     return res.status(500).json({ ok: false, error: err?.message || 'Error interno en el agente' });
+  }
+});
+
+// 8. Asistente IA para Módulo de Repartos (server-side Gemini Interactions API)
+app.post('/api/repartos-agent', async (req, res) => {
+  try {
+    const result = await handleRepartosAgentRequest(req.body || {});
+    return res.status(result.statusCode || 200).json(result.body);
+  } catch (err) {
+    return res.status(500).json({ ok: false, error: err?.message || 'Error interno en el asistente de repartos' });
   }
 });
 
