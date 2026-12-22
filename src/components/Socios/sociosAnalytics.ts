@@ -9,9 +9,14 @@ import {
 } from '../../utils/storage';
 
 export type SocioPortalType = 'roscas' | 'barra_fria' | 'reparto' | 'mostrador_panaderos';
-export type SocioTimeframe = 'dia' | 'semana' | 'mes';
+export type SocioTimeframe = 'dia' | 'semana' | 'mes' | 'rango';
 export type SocioBranchFilter = 'todas' | BranchId;
 export type SocioDriverFilter = 'todos' | 'simon' | 'osvaldo';
+
+export interface SocioCustomRange {
+  startDate: string; // YYYY-MM-DD
+  endDate: string; // YYYY-MM-DD
+}
 
 export const ROSCA_COMMISSION_RATE = 0.05; // 5% de comisión sobre ventas de Roscas (base máx. $50, sin cajita) y Esferas
 export const ROSCA_COMMISSION_BASE_PRICE = 50; // Base máxima comisionable por Rosca ($50 MXN; la cajita de $5 no genera comisión)
@@ -440,9 +445,13 @@ export function parseLocalYmd(dateStr: string): Date {
 
 /**
  * Devuelve el rango [startDate, endDate] y textos legibles para el periodo elegido
- * a partir de una fecha ancla `anchorDate` (YYYY-MM-DD).
+ * a partir de una fecha ancla `anchorDate` (YYYY-MM-DD) o un rango personalizado `customRange`.
  */
-export function getPeriodBounds(timeframe: SocioTimeframe, anchorDate: string): {
+export function getPeriodBounds(
+  timeframe: SocioTimeframe,
+  anchorDate: string,
+  customRange?: SocioCustomRange
+): {
   startDate: string;
   endDate: string;
   periodTitle: string;
@@ -451,6 +460,41 @@ export function getPeriodBounds(timeframe: SocioTimeframe, anchorDate: string): 
   const today = getTodayString();
   const yesterday = shiftLocalDate(today, -1);
   const d = parseLocalYmd(anchorDate);
+
+  if (timeframe === 'rango') {
+    const rawStart = customRange?.startDate && /^\d{4}-\d{2}-\d{2}$/.test(customRange.startDate)
+      ? customRange.startDate
+      : '2026-11-16';
+    const rawEnd = customRange?.endDate && /^\d{4}-\d{2}-\d{2}$/.test(customRange.endDate)
+      ? customRange.endDate
+      : '2026-12-15';
+    const startDate = rawStart <= rawEnd ? rawStart : rawEnd;
+    const endDate = rawStart <= rawEnd ? rawEnd : rawStart;
+    const s = parseLocalYmd(startDate);
+    const e = parseLocalYmd(endDate);
+    const sameYear = s.getFullYear() === e.getFullYear();
+    const sameDay = startDate === endDate;
+    const sameMonth = sameYear && s.getMonth() === e.getMonth();
+
+    let periodTitle: string;
+    if (sameDay) {
+      periodTitle = `${s.getDate()} ${SHORT_MONTHS_ES[s.getMonth()]} ${s.getFullYear()}`;
+    } else if (sameMonth) {
+      periodTitle = `${s.getDate()} – ${e.getDate()} ${SHORT_MONTHS_ES[e.getMonth()]} ${e.getFullYear()}`;
+    } else if (sameYear) {
+      periodTitle = `${s.getDate()} ${SHORT_MONTHS_ES[s.getMonth()]} – ${e.getDate()} ${SHORT_MONTHS_ES[e.getMonth()]} ${e.getFullYear()}`;
+    } else {
+      periodTitle = `${s.getDate()} ${SHORT_MONTHS_ES[s.getMonth()]} ${s.getFullYear()} – ${e.getDate()} ${SHORT_MONTHS_ES[e.getMonth()]} ${e.getFullYear()}`;
+    }
+
+    const totalDays = enumerateDatesInclusive(startDate, endDate, 180).length;
+    return {
+      startDate,
+      endDate,
+      periodTitle,
+      periodSubtitle: `Fechas elegidas · ${totalDays} ${totalDays === 1 ? 'día' : 'días'}`
+    };
+  }
 
   if (timeframe === 'dia') {
     const dayName = SHORT_DAYS_ES[d.getDay()];
@@ -491,21 +535,8 @@ export function getPeriodBounds(timeframe: SocioTimeframe, anchorDate: string): 
     };
   }
 
-  // Mes calendario completo
-  const year = d.getFullYear();
-  const monthIdx = d.getMonth();
-  const firstDay = new Date(year, monthIdx, 1, 12, 0, 0);
-  const lastDay = new Date(year, monthIdx + 1, 0, 12, 0, 0);
-  const startDate = formatLocalDate(firstDay);
-  const endDate = formatLocalDate(lastDay);
-  const isCurrentMonth = today >= startDate && today <= endDate;
-
-  return {
-    startDate,
-    endDate,
-    periodTitle: `${FULL_MONTHS_ES[monthIdx]} ${year}`,
-    periodSubtitle: isCurrentMonth ? 'Mes en curso (en tiempo real)' : `Del 1 al ${lastDay.getDate()} de ${FULL_MONTHS_ES[monthIdx]}`
-  };
+  // Corte mensual de comisiones (pago los días 15): del 16 del mes anterior al 15 del mes siguiente
+  return getVipCutoffCycleBounds(anchorDate);
 }
 
 export function stepAnchorDate(timeframe: SocioTimeframe, anchorDate: string, direction: -1 | 1): string {
@@ -515,13 +546,14 @@ export function stepAnchorDate(timeframe: SocioTimeframe, anchorDate: string, di
   if (timeframe === 'semana') {
     return shiftLocalDate(anchorDate, direction * 7);
   }
-  const d = parseLocalYmd(anchorDate);
-  const target = new Date(d.getFullYear(), d.getMonth() + direction, 1, 12, 0, 0);
-  return formatLocalDate(target);
+  if (timeframe === 'mes') {
+    return stepVipCutoffAnchorDate('mes', anchorDate, direction);
+  }
+  return anchorDate;
 }
 
 /**
- * Ciclos de corte mensual para Socios VIP (pago los días 15 de cada mes):
+ * Ciclos de corte mensual para comisiones de Socios (pago los días 15 de cada mes):
  * Del 16 del mes anterior al 15 del mes de pago (ej. 16 Nov – 15 Dic 2026).
  */
 export function getVipCutoffCycleBounds(anchorDate: string): {
@@ -576,6 +608,75 @@ export function stepVipCutoffAnchorDate(
   const endDt = parseLocalYmd(endDate);
   const nextEnd = new Date(endDt.getFullYear(), endDt.getMonth() + direction, 15, 12, 0, 0);
   return formatLocalDate(nextEnd);
+}
+
+interface DateRangeBucketDef {
+  key: string;
+  label: string;
+  sublabel: string;
+  dates: string[];
+  isCurrent: boolean;
+}
+
+/**
+ * Divide un rango [startDate, endDate] (corte 16→15 o fechas personalizadas) en cubetas cronológicas
+ * limpias para la gráfica, manejando cruces de mes y rangos cortos/largos sin amontonarse.
+ */
+function buildDateRangeBucketDefs(startDate: string, endDate: string, today: string): {
+  buckets: DateRangeBucketDef[];
+  dateToBucketIdx: Map<string, number>;
+} {
+  const allDates = enumerateDatesInclusive(startDate, endDate, 180);
+  const buckets: DateRangeBucketDef[] = [];
+  const dateToBucketIdx = new Map<string, number>();
+
+  if (allDates.length === 0) {
+    return { buckets, dateToBucketIdx };
+  }
+
+  // Si el rango es de 1 a 10 días, mostrar día por día
+  if (allDates.length <= 10) {
+    allDates.forEach((d, idx) => {
+      const dt = parseLocalYmd(d);
+      buckets.push({
+        key: d,
+        label: `${dt.getDate()} ${SHORT_MONTHS_ES[dt.getMonth()]}`,
+        sublabel: `${SHORT_DAYS_ES[dt.getDay()]} ${dt.getDate()} ${SHORT_MONTHS_ES[dt.getMonth()]}`,
+        dates: [d],
+        isCurrent: d === today
+      });
+      dateToBucketIdx.set(d, idx);
+    });
+    return { buckets, dateToBucketIdx };
+  }
+
+  // Para rangos mayores (ej. corte 16→15 de 30-31 días o rangos largos), agrupar en bloques cronológicos (máx 7-8 barras)
+  const chunkSize = allDates.length <= 42 ? 7 : Math.ceil(allDates.length / 7);
+  for (let i = 0; i < allDates.length; i += chunkSize) {
+    const slice = allDates.slice(i, i + chunkSize);
+    if (slice.length === 0) continue;
+    const sDate = slice[0];
+    const eDate = slice[slice.length - 1];
+    const sDt = parseLocalYmd(sDate);
+    const eDt = parseLocalYmd(eDate);
+    const sameMonth = sDt.getMonth() === eDt.getMonth();
+    const sublabel = sameMonth
+      ? `${sDt.getDate()}–${eDt.getDate()} ${SHORT_MONTHS_ES[eDt.getMonth()]}`
+      : `${sDt.getDate()} ${SHORT_MONTHS_ES[sDt.getMonth()]}–${eDt.getDate()} ${SHORT_MONTHS_ES[eDt.getMonth()]}`;
+    const idx = buckets.length;
+    buckets.push({
+      key: `b${idx + 1}_${sDate}`,
+      label: `Sem ${idx + 1}`,
+      sublabel,
+      dates: slice,
+      isCurrent: today >= sDate && today <= eDate
+    });
+    for (const d of slice) {
+      dateToBucketIdx.set(d, idx);
+    }
+  }
+
+  return { buckets, dateToBucketIdx };
 }
 
 export function formatMoney(amount: number, showCents = true): string {
@@ -944,15 +1045,16 @@ export function buildSocioReport(
   timeframe: SocioTimeframe,
   anchorDate: string,
   branchFilter: SocioBranchFilter,
-  extras?: SocioReportExtras
+  extras?: SocioReportExtras,
+  customRange?: SocioCustomRange
 ): SocioPeriodReport {
-  const bounds = getPeriodBounds(timeframe, anchorDate);
+  const bounds = getPeriodBounds(timeframe, anchorDate, customRange);
   const { startDate, endDate, periodTitle } = bounds;
   const portalStartDate = SOCIO_START_DATE[portal];
   const portalStartDateLabel = SOCIO_START_DATE_LABEL[portal];
   const isBeforeStartDate = endDate < portalStartDate;
   const periodSubtitle =
-    timeframe === 'mes' && !isBeforeStartDate && startDate < portalStartDate
+    (timeframe === 'mes' || timeframe === 'rango') && !isBeforeStartDate && startDate < portalStartDate
       ? `Acumulado desde ${portalStartDateLabel}`
       : bounds.periodSubtitle;
   const today = getTodayString();
@@ -1254,35 +1356,25 @@ export function buildSocioReport(
       else bucket.refugioPieces += line.quantity;
     }
   } else {
-    // Mes: dividido por semanas del mes (Sem 1: 1-7, Sem 2: 8-14, Sem 3: 15-21, Sem 4: 22-28, Sem 5: 29-fin)
-    const endDt = parseLocalYmd(endDate);
-    const daysInMonth = endDt.getDate();
-    const todayNum = today >= startDate && today <= endDate ? parseLocalYmd(today).getDate() : -1;
-    const weekRanges = [
-      { key: 'w1', label: 'Sem 1', start: 1, end: 7 },
-      { key: 'w2', label: 'Sem 2', start: 8, end: 14 },
-      { key: 'w3', label: 'Sem 3', start: 15, end: 21 },
-      { key: 'w4', label: 'Sem 4', start: 22, end: 28 },
-      ...(daysInMonth > 28 ? [{ key: 'w5', label: 'Sem 5', start: 29, end: daysInMonth }] : [])
-    ];
-
-    for (const wr of weekRanges) {
+    // Corte 16→15 o Rango de fechas personalizado: cubetas cronológicas limpias
+    const { buckets: defs, dateToBucketIdx } = buildDateRangeBucketDefs(startDate, endDate, today);
+    for (const def of defs) {
       chartBuckets.push({
-        key: wr.key,
-        label: wr.label,
-        sublabel: `Días ${wr.start}–${wr.end}`,
+        key: def.key,
+        label: def.label,
+        sublabel: def.sublabel,
         pieces: 0,
         revenue: 0,
         commission: 0,
         refugioPieces: 0,
         zakiaPieces: 0,
-        isCurrent: todayNum >= wr.start && todayNum <= wr.end
+        isCurrent: def.isCurrent
       });
     }
 
     for (const line of filteredLines) {
-      const dayOfMonth = Number(line.date.slice(8, 10)) || 1;
-      const idx = Math.min(Math.floor((dayOfMonth - 1) / 7), chartBuckets.length - 1);
+      const idx = dateToBucketIdx.get(line.date);
+      if (idx === undefined) continue;
       const bucket = chartBuckets[idx];
       if (!bucket) continue;
       bucket.pieces += line.quantity;
@@ -1471,7 +1563,7 @@ function resolveShiftLabel(shift: 'madrugada' | 'manana' | 'tarde'): string {
   return 'Tarde';
 }
 
-function enumerateDatesInclusive(startDate: string, endDate: string, maxDays = 40): string[] {
+function enumerateDatesInclusive(startDate: string, endDate: string, maxDays = 180): string[] {
   if (!startDate || !endDate || startDate > endDate) return [];
   const dates: string[] = [];
   let cursor = startDate;
@@ -1575,16 +1667,17 @@ export function buildRepartoReport(
   timeframe: SocioTimeframe,
   anchorDate: string,
   driverFilter: SocioDriverFilter,
-  cloudDailyDeliveries?: SocioDailyDeliveryInput[]
+  cloudDailyDeliveries?: SocioDailyDeliveryInput[],
+  customRange?: SocioCustomRange
 ): RepartoPeriodReport {
-  const { startDate, endDate, periodTitle, periodSubtitle } = getPeriodBounds(timeframe, anchorDate);
+  const { startDate, endDate, periodTitle, periodSubtitle } = getPeriodBounds(timeframe, anchorDate, customRange);
   const portalStartDate = SOCIO_START_DATE.reparto;
   const portalStartDateLabel = SOCIO_START_DATE_LABEL.reparto;
   const isBeforeStartDate = endDate < portalStartDate;
   const today = getTodayString();
 
   const effectiveStart = startDate < portalStartDate ? portalStartDate : startDate;
-  const targetDates = isBeforeStartDate ? [] : enumerateDatesInclusive(effectiveStart, endDate);
+  const targetDates = isBeforeStartDate ? [] : enumerateDatesInclusive(effectiveStart, endDate, 180);
 
   // Clientes activos de reparto (Simón y Osvaldo)
   const rawClients = driverCustomers.length > 0 ? driverCustomers : loadDriverCustomers();
@@ -1928,21 +2021,12 @@ export function buildRepartoReport(
       }
     }
   } else {
-    const endDt = parseLocalYmd(endDate);
-    const daysInMonth = endDt.getDate();
-    const todayNum = today >= startDate && today <= endDate ? parseLocalYmd(today).getDate() : -1;
-    const weekRanges = [
-      { key: 'w1', label: 'Sem 1', start: 1, end: 7 },
-      { key: 'w2', label: 'Sem 2', start: 8, end: 14 },
-      { key: 'w3', label: 'Sem 3', start: 15, end: 21 },
-      { key: 'w4', label: 'Sem 4', start: 22, end: 28 },
-      ...(daysInMonth > 28 ? [{ key: 'w5', label: 'Sem 5', start: 29, end: daysInMonth }] : [])
-    ];
-    for (const wr of weekRanges) {
+    const { buckets: defs, dateToBucketIdx } = buildDateRangeBucketDefs(startDate, endDate, today);
+    for (const def of defs) {
       chartBuckets.push({
-        key: wr.key,
-        label: wr.label,
-        sublabel: `Días ${wr.start}–${wr.end}`,
+        key: def.key,
+        label: def.label,
+        sublabel: def.sublabel,
         deliveriesCount: 0,
         pieces: 0,
         revenue: 0,
@@ -1951,12 +2035,12 @@ export function buildRepartoReport(
         osvaldoRevenue: 0,
         simonCommission: 0,
         osvaldoCommission: 0,
-        isCurrent: todayNum >= wr.start && todayNum <= wr.end
+        isCurrent: def.isCurrent
       });
     }
     for (const entry of filteredEntries) {
-      const dayOfMonth = Number(entry.date.slice(8, 10)) || 1;
-      const idx = Math.min(Math.floor((dayOfMonth - 1) / 7), chartBuckets.length - 1);
+      const idx = dateToBucketIdx.get(entry.date);
+      if (idx === undefined) continue;
       const b = chartBuckets[idx];
       if (!b) continue;
       b.deliveriesCount += 1;
@@ -2130,12 +2214,10 @@ export function buildMostradorPanaderosReport(
   driverCustomers: DriverCustomer[],
   timeframe: SocioTimeframe,
   anchorDate: string,
-  cloudDailyDeliveries?: SocioDailyDeliveryInput[]
+  cloudDailyDeliveries?: SocioDailyDeliveryInput[],
+  customRange?: SocioCustomRange
 ): MostradorPanaderosReport {
-  const bounds =
-    timeframe === 'mes'
-      ? getVipCutoffCycleBounds(anchorDate)
-      : getPeriodBounds(timeframe, anchorDate);
+  const bounds = getPeriodBounds(timeframe, anchorDate, customRange);
   const { startDate, endDate, periodTitle } = bounds;
   const portalStartDate = SOCIO_START_DATE.mostrador_panaderos;
   const portalStartDateLabel = SOCIO_START_DATE_LABEL.mostrador_panaderos;
@@ -2167,7 +2249,7 @@ export function buildMostradorPanaderosReport(
   // Rango ampliado para incluir también "today" (solo si está dentro de la campaña) y calcular siempre "Hoy en vivo"
   const calcDatesSet = new Set<string>();
   if (!isOutOfCampaign && effectiveStart <= effectiveEnd) {
-    for (const d of enumerateDatesInclusive(effectiveStart, effectiveEnd, 45)) {
+    for (const d of enumerateDatesInclusive(effectiveStart, effectiveEnd, 180)) {
       calcDatesSet.add(d);
     }
   }
@@ -2332,11 +2414,11 @@ export function buildMostradorPanaderosReport(
     }
   }
 
-  // Consolidar días del periodo seleccionado (estrictamente dentro del 1 dic 2026 al 7 ene 2027)
+  // Consolidar días del periodo seleccionado
   const periodDates =
     isOutOfCampaign || effectiveStart > effectiveEnd
       ? []
-      : enumerateDatesInclusive(effectiveStart, effectiveEnd, 45);
+      : enumerateDatesInclusive(effectiveStart, effectiveEnd, 180);
   const dailyEntries: MostradorPanaderosDailyEntry[] = [];
   let periodTotalSales = 0;
   let activeDaysCount = 0;
@@ -2421,39 +2503,24 @@ export function buildMostradorPanaderosReport(
       });
     }
   } else {
-    // Ciclo mensual de corte día 15 (16 del mes anterior al 15 del mes actual):
-    // agrupar cronológicamente en bloques de 7 días para manejar el cruce de mes limpiamente.
-    const cycleDates = enumerateDatesInclusive(startDate, endDate, 45);
-    const chunkSize = 7;
-    for (let i = 0; i < cycleDates.length; i += chunkSize) {
-      const slice = cycleDates.slice(i, i + chunkSize);
-      if (slice.length === 0) continue;
-      const sliceStart = slice[0];
-      const sliceEnd = slice[slice.length - 1];
-      const sDt = parseLocalYmd(sliceStart);
-      const eDt = parseLocalYmd(sliceEnd);
-      const sameMonth = sDt.getMonth() === eDt.getMonth();
-      const sublabel = sameMonth
-        ? `${sDt.getDate()}–${eDt.getDate()} ${SHORT_MONTHS_ES[eDt.getMonth()]}`
-        : `${sDt.getDate()} ${SHORT_MONTHS_ES[sDt.getMonth()]}–${eDt.getDate()} ${SHORT_MONTHS_ES[eDt.getMonth()]}`;
-
+    // Ciclo mensual de corte día 15 (16 al 15) o rango personalizado
+    const { buckets: defs } = buildDateRangeBucketDefs(startDate, endDate, today);
+    for (const def of defs) {
       let chunkSales = 0;
-      for (const d of slice) {
+      for (const d of def.dates) {
         if (d >= portalStartDate && d <= portalEndDate) {
           chunkSales += dailySalesMap.get(d) || 0;
         }
       }
       const poolAmt = Math.round(chunkSales * MOSTRADOR_PANADEROS_POOL_RATE * 100) / 100;
       const memAmt = Math.round((poolAmt / memberCount) * 100) / 100;
-      const semNum = Math.floor(i / chunkSize) + 1;
-
       chartBuckets.push({
-        key: `w${semNum}_${sliceStart}`,
-        label: `Sem ${semNum}`,
-        sublabel,
+        key: def.key,
+        label: def.label,
+        sublabel: def.sublabel,
         memberAmount: memAmt,
         poolAmount: poolAmt,
-        isCurrent: today >= sliceStart && today <= sliceEnd
+        isCurrent: def.isCurrent
       });
     }
   }

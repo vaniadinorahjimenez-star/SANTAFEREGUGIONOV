@@ -42,7 +42,6 @@ import {
   formatCompactMoney,
   formatMoney,
   stepAnchorDate,
-  stepVipCutoffAnchorDate,
   verifyPartnerPassword
 } from './sociosAnalytics';
 import { SocioGoalCard, SocioWelcomeAnimation } from './SocioGoalCard';
@@ -106,6 +105,12 @@ export const SociosPortal: React.FC<SociosPortalProps> = ({
 
   const [timeframe, setTimeframe] = useState<SocioTimeframe>('mes');
   const [anchorDate, setAnchorDate] = useState<string>(() => getTodayString());
+  const [customStartDate, setCustomStartDate] = useState<string>('2026-11-16');
+  const [customEndDate, setCustomEndDate] = useState<string>('2026-12-15');
+  const customRange = useMemo(
+    () => ({ startDate: customStartDate, endDate: customEndDate }),
+    [customStartDate, customEndDate]
+  );
   const [branchFilter, setBranchFilter] = useState<SocioBranchFilter>('todas');
   const [driverFilter, setDriverFilter] = useState<SocioDriverFilter>('todos');
   const [selectedVipMemberId, setSelectedVipMemberId] = useState<string>(() => {
@@ -294,17 +299,24 @@ export const SociosPortal: React.FC<SociosPortalProps> = ({
 
   const handleChangeTimeframe = (next: SocioTimeframe) => {
     setTimeframe(next);
-    setAnchorDate(getTodayString());
+    if (next !== 'rango') {
+      setAnchorDate(getTodayString());
+    }
     setSelectedBucketKey(null);
     setShowAllSales(false);
   };
 
   const handleStepPeriod = (dir: -1 | 1) => {
-    setAnchorDate(prev =>
-      activePortal === 'mostrador_panaderos'
-        ? stepVipCutoffAnchorDate(timeframe, prev, dir)
-        : stepAnchorDate(timeframe, prev, dir)
-    );
+    setAnchorDate(prev => stepAnchorDate(timeframe, prev, dir));
+    setSelectedBucketKey(null);
+    setShowAllSales(false);
+  };
+
+  const handleSelectQuickCutoff = (start: string, end: string) => {
+    setTimeframe('mes');
+    setAnchorDate(end);
+    setCustomStartDate(start);
+    setCustomEndDate(end);
     setSelectedBucketKey(null);
     setShowAllSales(false);
   };
@@ -365,11 +377,19 @@ export const SociosPortal: React.FC<SociosPortalProps> = ({
   const report = useMemo(() => {
     if (!activePortal || activePortal === 'reparto' || activePortal === 'mostrador_panaderos') return null;
     void deliverySyncVersion;
-    return buildSocioReport(mergedTickets, activePortal, timeframe, anchorDate, branchFilter, {
-      orders: mergedOrders,
-      driverCustomers: mergedDriverCustomers,
-      cloudDailyDeliveries: cloudDataset?.dailyDeliveries
-    });
+    return buildSocioReport(
+      mergedTickets,
+      activePortal,
+      timeframe,
+      anchorDate,
+      branchFilter,
+      {
+        orders: mergedOrders,
+        driverCustomers: mergedDriverCustomers,
+        cloudDailyDeliveries: cloudDataset?.dailyDeliveries
+      },
+      customRange
+    );
   }, [
     mergedTickets,
     mergedOrders,
@@ -379,7 +399,8 @@ export const SociosPortal: React.FC<SociosPortalProps> = ({
     activePortal,
     timeframe,
     anchorDate,
-    branchFilter
+    branchFilter,
+    customRange
   ]);
 
   const repartoReport = useMemo(() => {
@@ -393,7 +414,8 @@ export const SociosPortal: React.FC<SociosPortalProps> = ({
       timeframe,
       anchorDate,
       driverFilter,
-      cloudDataset?.dailyDeliveries
+      cloudDataset?.dailyDeliveries,
+      customRange
     );
   }, [
     activePortal,
@@ -404,7 +426,8 @@ export const SociosPortal: React.FC<SociosPortalProps> = ({
     timeframe,
     anchorDate,
     driverFilter,
-    deliverySyncVersion
+    deliverySyncVersion,
+    customRange
   ]);
 
   const vipTeamReport = useMemo(() => {
@@ -417,7 +440,8 @@ export const SociosPortal: React.FC<SociosPortalProps> = ({
       mergedDriverCustomers,
       timeframe,
       anchorDate,
-      cloudDataset?.dailyDeliveries
+      cloudDataset?.dailyDeliveries,
+      customRange
     );
   }, [
     activePortal,
@@ -428,7 +452,8 @@ export const SociosPortal: React.FC<SociosPortalProps> = ({
     cloudDataset,
     timeframe,
     anchorDate,
-    deliverySyncVersion
+    deliverySyncVersion,
+    customRange
   ]);
 
   const handleSelectVipMember = (memberId: string) => {
@@ -469,6 +494,168 @@ export const SociosPortal: React.FC<SociosPortalProps> = ({
     if (portal === 'barra_fria') return 'Barra Fría';
     if (portal === 'mostrador_panaderos') return 'Socios VIP · Mostrador y Panaderos';
     return 'Reparto';
+  };
+
+  // Selector unificado de periodo: Día / Semana / Corte 16→15 / Fechas personalizadas + accesos rápidos
+  const renderPeriodSelector = (opts: {
+    activeTabClass: string;
+    activeQuickClass: string;
+    accentLinkClass: string;
+    periodTitle: string;
+    periodSubtitle: string;
+    startDate: string;
+    endDate: string;
+  }) => {
+    const isNovDecSelected = opts.startDate === '2026-11-16' && opts.endDate === '2026-12-15';
+    const isDecEneSelected = opts.startDate === '2026-12-16' && opts.endDate === '2027-01-15';
+
+    return (
+      <section className="bg-white rounded-2xl border border-[#E7DFD3] p-3 space-y-3">
+        <div className="grid grid-cols-4 gap-1 bg-[#F4EFE7] p-1 rounded-xl">
+          {(
+            [
+              { id: 'dia', label: 'Día' },
+              { id: 'semana', label: 'Semana' },
+              { id: 'mes', label: '16→15' },
+              { id: 'rango', label: 'Fechas' }
+            ] as const
+          ).map(tab => {
+            const active = timeframe === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => handleChangeTimeframe(tab.id)}
+                className={`min-h-[42px] px-1 rounded-lg text-xs sm:text-sm font-bold transition ${
+                  active ? opts.activeTabClass : 'text-[#6B5E55] hover:text-[#1F1814]'
+                }`}
+              >
+                {tab.label}
+              </button>
+            );
+          })}
+        </div>
+
+        {timeframe === 'rango' ? (
+          <div className="space-y-2.5">
+            <div className="grid grid-cols-2 gap-2">
+              <label className="block space-y-1">
+                <span className="block text-[11px] font-bold uppercase tracking-wider text-[#7A6B61] px-0.5">
+                  Desde
+                </span>
+                <input
+                  type="date"
+                  value={customStartDate}
+                  min="2026-11-01"
+                  max={todayStr}
+                  onChange={e => {
+                    if (e.target.value) {
+                      setCustomStartDate(e.target.value);
+                      setSelectedBucketKey(null);
+                      setShowAllSales(false);
+                    }
+                  }}
+                  className="w-full min-h-[42px] px-2.5 rounded-xl border border-[#DDD0BE] bg-[#FAF7F2] text-sm font-bold text-[#1F1814] focus:outline-none focus:border-[#1F1814] focus:bg-white tabular-nums"
+                />
+              </label>
+              <label className="block space-y-1">
+                <span className="block text-[11px] font-bold uppercase tracking-wider text-[#7A6B61] px-0.5">
+                  Hasta
+                </span>
+                <input
+                  type="date"
+                  value={customEndDate}
+                  min="2026-11-01"
+                  max="2027-12-31"
+                  onChange={e => {
+                    if (e.target.value) {
+                      setCustomEndDate(e.target.value);
+                      setSelectedBucketKey(null);
+                      setShowAllSales(false);
+                    }
+                  }}
+                  className="w-full min-h-[42px] px-2.5 rounded-xl border border-[#DDD0BE] bg-[#FAF7F2] text-sm font-bold text-[#1F1814] focus:outline-none focus:border-[#1F1814] focus:bg-white tabular-nums"
+                />
+              </label>
+            </div>
+            <div className="text-center">
+              <p className="text-sm font-bold text-[#1F1814] tabular-nums">{opts.periodTitle}</p>
+              <p className="text-xs text-[#7A6B61]">{opts.periodSubtitle}</p>
+            </div>
+          </div>
+        ) : (
+          <div className="flex items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={() => handleStepPeriod(-1)}
+              aria-label="Periodo anterior"
+              className="min-h-[44px] min-w-[44px] rounded-xl border border-[#E7DFD3] bg-[#FAF7F2] text-[#3C3028] hover:bg-[#F2EAE0] active:scale-[0.97] transition flex items-center justify-center"
+            >
+              <ChevronLeft className="w-5 h-5" />
+            </button>
+
+            <div className="text-center min-w-0 flex-1">
+              <p className="text-base font-bold text-[#1F1814] truncate tabular-nums">
+                {opts.periodTitle}
+              </p>
+              <div className="flex items-center justify-center gap-2 text-xs text-[#7A6B61]">
+                <span className="truncate">{opts.periodSubtitle}</span>
+                {!isViewingCurrentPeriod && (
+                  <>
+                    <span>·</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAnchorDate(todayStr);
+                        setSelectedBucketKey(null);
+                      }}
+                      className={`font-bold underline underline-offset-2 ${opts.accentLinkClass}`}
+                    >
+                      Volver a hoy
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => handleStepPeriod(1)}
+              aria-label="Periodo siguiente"
+              className="min-h-[44px] min-w-[44px] rounded-xl border border-[#E7DFD3] bg-[#FAF7F2] text-[#3C3028] hover:bg-[#F2EAE0] active:scale-[0.97] transition flex items-center justify-center"
+            >
+              <ChevronRight className="w-5 h-5" />
+            </button>
+          </div>
+        )}
+
+        {/* Accesos rápidos de cortes mensuales día 15 */}
+        <div className="grid grid-cols-2 gap-2 pt-1.5 border-t border-[#F0E8DC]">
+          <button
+            type="button"
+            onClick={() => handleSelectQuickCutoff('2026-11-16', '2026-12-15')}
+            className={`min-h-[38px] px-3 rounded-xl text-xs font-bold border transition ${
+              isNovDecSelected
+                ? opts.activeQuickClass
+                : 'bg-[#FAF7F2] text-[#4A3B31] border-[#E5DACB] hover:border-[#8B6B4F]'
+            }`}
+          >
+            16 Nov – 15 Dic
+          </button>
+          <button
+            type="button"
+            onClick={() => handleSelectQuickCutoff('2026-12-16', '2027-01-15')}
+            className={`min-h-[38px] px-3 rounded-xl text-xs font-bold border transition ${
+              isDecEneSelected
+                ? opts.activeQuickClass
+                : 'bg-[#FAF7F2] text-[#4A3B31] border-[#E5DACB] hover:border-[#8B6B4F]'
+            }`}
+          >
+            16 Dic – 15 Ene
+          </button>
+        </div>
+      </section>
+    );
   };
 
   const handleOpenLiquidationView = () => {
@@ -1277,114 +1464,16 @@ export const SociosPortal: React.FC<SociosPortalProps> = ({
             </div>
           </section>
 
-          {/* Selector de Periodo: Día / Semana / Corte 16→15 */}
-          <section className="bg-white rounded-2xl border border-[#E7DFD3] p-3 space-y-3">
-            <div className="grid grid-cols-3 gap-1.5 bg-[#F4EFE7] p-1 rounded-xl">
-              {(
-                [
-                  { id: 'dia', label: 'Por Día' },
-                  { id: 'semana', label: 'Por Semana' },
-                  { id: 'mes', label: 'Corte 16→15' }
-                ] as const
-              ).map(tab => {
-                const active = timeframe === tab.id;
-                return (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    onClick={() => handleChangeTimeframe(tab.id)}
-                    className={`min-h-[44px] rounded-lg text-sm font-bold transition ${
-                      active
-                        ? 'bg-[#261822] text-white'
-                        : 'text-[#6B5E55] hover:text-[#1F1814]'
-                    }`}
-                  >
-                    {tab.label}
-                  </button>
-                );
-              })}
-            </div>
-
-            <div className="flex items-center justify-between gap-2">
-              <button
-                type="button"
-                onClick={() => handleStepPeriod(-1)}
-                aria-label="Periodo anterior"
-                className="min-h-[44px] min-w-[44px] rounded-xl border border-[#E7DFD3] bg-[#FAF7F2] text-[#3C3028] hover:bg-[#F2EAE0] active:scale-[0.97] transition flex items-center justify-center"
-              >
-                <ChevronLeft className="w-5 h-5" />
-              </button>
-
-              <div className="text-center min-w-0 flex-1">
-                <p className="text-base font-bold text-[#1F1814] truncate tabular-nums">
-                  {vipTeamReport.periodTitle}
-                </p>
-                <div className="flex items-center justify-center gap-2 text-xs text-[#7A6B61]">
-                  <span className="truncate">{vipTeamReport.periodSubtitle}</span>
-                  {!isViewingCurrentPeriod && (
-                    <>
-                      <span>·</span>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setAnchorDate(todayStr);
-                          setSelectedBucketKey(null);
-                        }}
-                        className="font-bold underline underline-offset-2 text-[#8A3B52]"
-                      >
-                        Volver a hoy
-                      </button>
-                    </>
-                  )}
-                </div>
-              </div>
-
-              <button
-                type="button"
-                onClick={() => handleStepPeriod(1)}
-                aria-label="Periodo siguiente"
-                className="min-h-[44px] min-w-[44px] rounded-xl border border-[#E7DFD3] bg-[#FAF7F2] text-[#3C3028] hover:bg-[#F2EAE0] active:scale-[0.97] transition flex items-center justify-center"
-              >
-                <ChevronRight className="w-5 h-5" />
-              </button>
-            </div>
-
-            {/* Accesos rápidos de cortes mensuales día 15 */}
-            <div className="grid grid-cols-2 gap-2 pt-1 border-t border-[#F0E8DC]">
-              <button
-                type="button"
-                onClick={() => {
-                  setTimeframe('mes');
-                  setAnchorDate('2026-12-15');
-                  setSelectedBucketKey(null);
-                  setShowAllSales(false);
-                }}
-                className={`min-h-[38px] px-3 rounded-xl text-xs font-bold border transition ${
-                  timeframe === 'mes' && vipTeamReport.startDate === '2026-11-16' && vipTeamReport.endDate === '2026-12-15'
-                    ? 'bg-[#261822] text-[#F5C77E] border-[#261822]'
-                    : 'bg-[#FAF7F2] text-[#4A3B31] border-[#E5DACB] hover:border-[#8A3B52]'
-                }`}
-              >
-                16 Nov – 15 Dic
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setTimeframe('mes');
-                  setAnchorDate('2027-01-15');
-                  setSelectedBucketKey(null);
-                  setShowAllSales(false);
-                }}
-                className={`min-h-[38px] px-3 rounded-xl text-xs font-bold border transition ${
-                  timeframe === 'mes' && vipTeamReport.startDate === '2026-12-16' && vipTeamReport.endDate === '2027-01-15'
-                    ? 'bg-[#261822] text-[#F5C77E] border-[#261822]'
-                    : 'bg-[#FAF7F2] text-[#4A3B31] border-[#E5DACB] hover:border-[#8A3B52]'
-                }`}
-              >
-                16 Dic – 15 Ene
-              </button>
-            </div>
-          </section>
+          {/* Selector de Periodo: Día / Semana / Corte 16→15 / Fechas */}
+          {renderPeriodSelector({
+            activeTabClass: 'bg-[#261822] text-white',
+            activeQuickClass: 'bg-[#261822] text-[#F5C77E] border-[#261822]',
+            accentLinkClass: 'text-[#8A3B52]',
+            periodTitle: vipTeamReport.periodTitle,
+            periodSubtitle: vipTeamReport.periodSubtitle,
+            startDate: vipTeamReport.startDate,
+            endDate: vipTeamReport.endDate
+          })}
 
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
             {/* COLUMNA IZQUIERDA */}
@@ -1750,76 +1839,16 @@ export const SociosPortal: React.FC<SociosPortalProps> = ({
         </header>
 
         <main className="max-w-lg lg:max-w-5xl mx-auto px-4 pt-4 space-y-4">
-          {/* Selector de Periodo: Día / Semana / Mes */}
-          <section className="bg-white rounded-2xl border border-[#E7DFD3] p-3 space-y-3">
-            <div className="grid grid-cols-3 gap-1.5 bg-[#F4EFE7] p-1 rounded-xl">
-              {(
-                [
-                  { id: 'dia', label: 'Por Día' },
-                  { id: 'semana', label: 'Por Semana' },
-                  { id: 'mes', label: 'Por Mes' }
-                ] as const
-              ).map(tab => {
-                const active = timeframe === tab.id;
-                return (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    onClick={() => handleChangeTimeframe(tab.id)}
-                    className={`min-h-[44px] rounded-lg text-sm font-bold transition ${
-                      active ? 'bg-[#172033] text-white' : 'text-[#6B5E55] hover:text-[#1F1814]'
-                    }`}
-                  >
-                    {tab.label}
-                  </button>
-                );
-              })}
-            </div>
-
-            <div className="flex items-center justify-between gap-2">
-              <button
-                type="button"
-                onClick={() => handleStepPeriod(-1)}
-                aria-label="Periodo anterior"
-                className="min-h-[44px] min-w-[44px] rounded-xl border border-[#E7DFD3] bg-[#FAF7F2] text-[#3C3028] hover:bg-[#F2EAE0] active:scale-[0.97] transition flex items-center justify-center"
-              >
-                <ChevronLeft className="w-5 h-5" />
-              </button>
-
-              <div className="text-center min-w-0 flex-1">
-                <p className="text-base font-bold text-[#1F1814] truncate tabular-nums">
-                  {repartoReport.periodTitle}
-                </p>
-                <div className="flex items-center justify-center gap-2 text-xs text-[#7A6B61]">
-                  <span className="truncate">{repartoReport.periodSubtitle}</span>
-                  {!isViewingCurrentPeriod && (
-                    <>
-                      <span>·</span>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setAnchorDate(todayStr);
-                          setSelectedBucketKey(null);
-                        }}
-                        className="font-bold underline underline-offset-2 text-[#1D4ED8]"
-                      >
-                        Volver a hoy
-                      </button>
-                    </>
-                  )}
-                </div>
-              </div>
-
-              <button
-                type="button"
-                onClick={() => handleStepPeriod(1)}
-                aria-label="Periodo siguiente"
-                className="min-h-[44px] min-w-[44px] rounded-xl border border-[#E7DFD3] bg-[#FAF7F2] text-[#3C3028] hover:bg-[#F2EAE0] active:scale-[0.97] transition flex items-center justify-center"
-              >
-                <ChevronRight className="w-5 h-5" />
-              </button>
-            </div>
-          </section>
+          {/* Selector de Periodo: Día / Semana / Corte 16→15 / Fechas */}
+          {renderPeriodSelector({
+            activeTabClass: 'bg-[#172033] text-white',
+            activeQuickClass: 'bg-[#172033] text-[#93C5FD] border-[#172033]',
+            accentLinkClass: 'text-[#1D4ED8]',
+            periodTitle: repartoReport.periodTitle,
+            periodSubtitle: repartoReport.periodSubtitle,
+            startDate: repartoReport.startDate,
+            endDate: repartoReport.endDate
+          })}
 
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
             {/* COLUMNA IZQUIERDA */}
@@ -2418,82 +2447,18 @@ export const SociosPortal: React.FC<SociosPortalProps> = ({
       </header>
 
       <main className="max-w-lg lg:max-w-5xl mx-auto px-4 pt-4 space-y-4">
-        {/* Selector de Periodo: Día / Semana / Mes + Navegador de fecha */}
-        <section className="bg-white rounded-2xl border border-[#E7DFD3] p-3 space-y-3">
-          <div className="grid grid-cols-3 gap-1.5 bg-[#F4EFE7] p-1 rounded-xl">
-            {(
-              [
-                { id: 'dia', label: 'Por Día' },
-                { id: 'semana', label: 'Por Semana' },
-                { id: 'mes', label: 'Por Mes' }
-              ] as const
-            ).map(tab => {
-              const active = timeframe === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => handleChangeTimeframe(tab.id)}
-                  className={`min-h-[44px] rounded-lg text-sm font-bold transition ${
-                    active
-                      ? isRoscas
-                        ? 'bg-[#231914] text-white'
-                        : 'bg-[#102A2C] text-white'
-                      : 'text-[#6B5E55] hover:text-[#1F1814]'
-                  }`}
-                >
-                  {tab.label}
-                </button>
-              );
-            })}
-          </div>
-
-          <div className="flex items-center justify-between gap-2">
-            <button
-              type="button"
-              onClick={() => handleStepPeriod(-1)}
-              aria-label="Periodo anterior"
-              className="min-h-[44px] min-w-[44px] rounded-xl border border-[#E7DFD3] bg-[#FAF7F2] text-[#3C3028] hover:bg-[#F2EAE0] active:scale-[0.97] transition flex items-center justify-center"
-            >
-              <ChevronLeft className="w-5 h-5" />
-            </button>
-
-            <div className="text-center min-w-0 flex-1">
-              <p className="text-base font-bold text-[#1F1814] truncate tabular-nums">
-                {report.periodTitle}
-              </p>
-              <div className="flex items-center justify-center gap-2 text-xs text-[#7A6B61]">
-                <span className="truncate">{report.periodSubtitle}</span>
-                {!isViewingCurrentPeriod && (
-                  <>
-                    <span>·</span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setAnchorDate(todayStr);
-                        setSelectedBucketKey(null);
-                      }}
-                      className={`font-bold underline underline-offset-2 ${
-                        isRoscas ? 'text-[#B45309]' : 'text-[#0F766E]'
-                      }`}
-                    >
-                      Volver a hoy
-                    </button>
-                  </>
-                )}
-              </div>
-            </div>
-
-            <button
-              type="button"
-              onClick={() => handleStepPeriod(1)}
-              aria-label="Periodo siguiente"
-              className="min-h-[44px] min-w-[44px] rounded-xl border border-[#E7DFD3] bg-[#FAF7F2] text-[#3C3028] hover:bg-[#F2EAE0] active:scale-[0.97] transition flex items-center justify-center"
-            >
-              <ChevronRight className="w-5 h-5" />
-            </button>
-          </div>
-        </section>
+        {/* Selector de Periodo: Día / Semana / Corte 16→15 / Fechas */}
+        {renderPeriodSelector({
+          activeTabClass: isRoscas ? 'bg-[#231914] text-white' : 'bg-[#102A2C] text-white',
+          activeQuickClass: isRoscas
+            ? 'bg-[#231914] text-[#F5C16C] border-[#231914]'
+            : 'bg-[#102A2C] text-[#6EE7D8] border-[#102A2C]',
+          accentLinkClass: isRoscas ? 'text-[#B45309]' : 'text-[#0F766E]',
+          periodTitle: report.periodTitle,
+          periodSubtitle: report.periodSubtitle,
+          startDate: report.startDate,
+          endDate: report.endDate
+        })}
 
         {/* Grid principal responsivo */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
