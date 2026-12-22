@@ -415,8 +415,23 @@ export const DEFAULT_DRIVER_CUSTOMERS: DriverCustomer[] = [
       { breadName: 'Rosca', unitPrice: 45.00 }
     ]
   },
+  {
+    id: 'dc_sim_simon',
+    name: 'Simón',
+    driverId: 'simon',
+    customerType: 'reparto',
+    items: [
+      { breadName: 'Pambazo', unitPrice: 6.00 },
+      { breadName: 'Pambazo mini', unitPrice: 4.50 },
+      { breadName: 'Baguette gde', unitPrice: 40.00 },
+      { breadName: 'Baguette chico', unitPrice: 15.00 },
+      { breadName: 'Galletas', unitPrice: 45.00 },
+      { breadName: 'Roscas', unitPrice: 45.00 },
+      { breadName: 'Rosca bolsa', unitPrice: 40.00 }
+    ]
+  },
 
-  // ==================== OSVALDO (8 Clientes de Reparto) ====================
+  // ==================== OSVALDO (9 Clientes de Reparto) ====================
   {
     id: 'dc_osv_zancudo',
     name: 'El Zancudo',
@@ -502,6 +517,21 @@ export const DEFAULT_DRIVER_CUSTOMERS: DriverCustomer[] = [
       { breadName: 'Pan para Restaurante', unitPrice: 0.00 },
       { breadName: 'Bolillo', unitPrice: 0.00 },
       { breadName: 'Rosca', unitPrice: 45.00 }
+    ]
+  },
+  {
+    id: 'dc_osv_osvaldo',
+    name: 'Osvaldo',
+    driverId: 'osvaldo',
+    customerType: 'reparto',
+    items: [
+      { breadName: 'Pambazo', unitPrice: 6.00 },
+      { breadName: 'Pambazo mini', unitPrice: 4.50 },
+      { breadName: 'Baguette gde', unitPrice: 40.00 },
+      { breadName: 'Baguette chico', unitPrice: 15.00 },
+      { breadName: 'Galletas', unitPrice: 45.00 },
+      { breadName: 'Roscas', unitPrice: 45.00 },
+      { breadName: 'Rosca bolsa', unitPrice: 40.00 }
     ]
   },
 
@@ -1989,6 +2019,8 @@ export function resolveCanonicalDriverCustomerId(c: { id?: string; name?: string
   if (norm.includes('campo de golf') || norm === 'campo golf') {
     return 'dc_osv_campogolf';
   }
+  if (norm === 'simon' || norm === '1 simon') return 'dc_sim_simon';
+  if (norm === 'osvaldo' || norm === '2 osvaldo') return 'dc_osv_osvaldo';
   if (norm === 'trascos' || norm === 'tarascos') return 'dc_pk_1';
   if (norm === 'magda') return 'dc_pk_2';
   if (norm === 'bollos david' || norm === 'bollo david') return 'dc_pk_3';
@@ -2248,6 +2280,17 @@ export function homologateDriverCustomers(
 
   for (const raw of customers || []) {
     if (!raw || !raw.id) continue;
+    const rawNormName = normalizeDriverCustomerNameKey(raw.name);
+    // Cliente retirado por dirección ("Roscas y Galletas" / "Galletas y Roscas") y registro previo vacío de SIMON
+    if (
+      raw.id === 'dc_simon_1795626918160' ||
+      raw.id === 'dc_simon_1797351090633' ||
+      rawNormName === 'roscas y galletas' ||
+      rawNormName === 'galletas y roscas'
+    ) {
+      removedIds.add(raw.id);
+      continue;
+    }
     const preCanonId = resolveCanonicalDriverCustomerId(raw);
     // Si el ID canónico fue borrado explícitamente, saltar
     if (deleted.has(preCanonId)) continue;
@@ -2306,8 +2349,10 @@ export function loadDriverCustomers(): DriverCustomer[] {
         const hasHopeWash = Array.from(customerMap.values()).some((c: DriverCustomer) => c.name.toLowerCase().includes('hope wash'));
         const hasItemsArray = Array.from(customerMap.values()).some((c: DriverCustomer) => Array.isArray(c.items) && c.items.length > 0);
         const hasLaDra = customerMap.has('dc_sim_ladra') || Array.from(customerMap.values()).some((c: DriverCustomer) => c.name.toLowerCase().includes('la dra'));
+        const hasSimonClient = customerMap.has('dc_sim_simon') || deleted.has('dc_sim_simon');
+        const hasOsvaldoClient = customerMap.has('dc_osv_osvaldo') || deleted.has('dc_osv_osvaldo');
 
-        if (!hasHopeWash || !hasItemsArray || !hasLaDra) {
+        if (!hasHopeWash || !hasItemsArray || !hasLaDra || !hasSimonClient || !hasOsvaldoClient) {
           DEFAULT_DRIVER_CUSTOMERS.forEach((dc: DriverCustomer) => {
             if (!customerMap.has(dc.id) && !deleted.has(dc.id)) {
               customerMap.set(dc.id, normalizeDriverCustomerItems(dc));
