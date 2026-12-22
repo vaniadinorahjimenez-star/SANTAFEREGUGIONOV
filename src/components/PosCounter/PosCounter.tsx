@@ -743,18 +743,41 @@ export const PosCounter: React.FC<PosCounterProps> = ({
       price === 6.5 ? 'Pan Especial $6.50' :
       price === 10 ? 'Pan Dulce Tradicional ($10)' :
       price === 12 ? 'Dona / Especial ($12)' :
-      price === 15 ? 'Concha / Especial ($15)' :
+      price === 15 ? 'Dona Junior $15' :
       price === 18 ? 'Cuerno Mantequilla ($18)' :
       price === 20 ? 'Oreja / Empanada ($20)' :
       price === 25 ? 'Panqué Nuez/Elote ($25)' :
       price === 30 ? 'Pan Especial ($30)' :
-      price === 35 ? 'Baguette Rústica ($35)' :
+      price === 35 ? 'Postre $35' :
       price === 55 ? 'Rosca Cajita $55' :
       price === 90 ? 'Rosca Mediana ($90)' :
       price === 100 ? 'Pastel / Tarta ($100)' :
       price === 150 ? 'Pastel Grande 3 Leches ($150)' :
       `Pan de $${price}`
     );
+
+    const nameNormForId = itemName.toLowerCase();
+    let resolvedProductId = productId;
+    if (!resolvedProductId && Math.abs(price - 35) < 0.01) {
+      const isExcluded35 =
+        nameNormForId.includes('esfera') ||
+        nameNormForId.includes('rosca') ||
+        nameNormForId.includes('leche') ||
+        nameNormForId.includes('caf') ||
+        nameNormForId.includes('capuccino') ||
+        nameNormForId.includes('americano') ||
+        nameNormForId.includes('galleta');
+      if (!isExcluded35) resolvedProductId = 'p_pastel_35';
+    } else if (!resolvedProductId && Math.abs(price - 15) < 0.01) {
+      const isExcluded15 =
+        nameNormForId.includes('leche') ||
+        nameNormForId.includes('caf') ||
+        nameNormForId.includes('galleta') ||
+        nameNormForId.includes('gelatina') ||
+        nameNormForId.includes('arroz') ||
+        (nameNormForId.includes('dona') && (nameNormForId.includes('especial') || nameNormForId.includes('mini')));
+      if (!isExcluded15) resolvedProductId = 'p_dona_junior_15';
+    }
 
     setTicketItems(prev => {
       // If same price already exists as the last entry or with same name, merge it or append
@@ -774,7 +797,7 @@ export const PosCounter: React.FC<PosCounterProps> = ({
           ...prev,
           {
             id: `item-${Date.now()}-${Math.random()}`,
-            productId,
+            productId: resolvedProductId,
             name: itemName,
             price: price,
             quantity: qty,
@@ -868,7 +891,28 @@ export const PosCounter: React.FC<PosCounterProps> = ({
     if (e) e.preventDefault();
     const p = parseFloat(customPriceVal);
     if (!isNaN(p) && p > 0) {
-      handleAddPrice(p, customPriceName.trim() || `Pan Especial $${p}`);
+      const trimmedName = customPriceName.trim();
+      const nameLower = trimmedName.toLowerCase();
+      const isExcluded35 =
+        nameLower.includes('galleta') ||
+        nameLower.includes('leche') ||
+        nameLower.includes('caf') ||
+        nameLower.includes('esfera') ||
+        nameLower.includes('rosca');
+      const isExcluded15 =
+        nameLower.includes('galleta') ||
+        nameLower.includes('leche') ||
+        nameLower.includes('caf') ||
+        nameLower.includes('gelatina') ||
+        nameLower.includes('arroz');
+
+      if (Math.abs(p - 35) < 0.01 && !isExcluded35) {
+        handleAddPrice(35, 'Postre $35', 'p_pastel_35');
+      } else if (Math.abs(p - 15) < 0.01 && !isExcluded15) {
+        handleAddPrice(15, 'Dona Junior $15', 'p_dona_junior_15');
+      } else {
+        handleAddPrice(p, trimmedName || `Pan Especial $${p}`);
+      }
       setShowCustomPriceModal(false);
       setCustomPriceVal('');
       setCustomPriceName('Pan Especial');
@@ -1948,16 +1992,28 @@ export const PosCounter: React.FC<PosCounterProps> = ({
 
             <div className="grid grid-cols-4 sm:grid-cols-6 gap-1.5 sm:gap-2">
               {quickPrices.map((price) => {
+                const isDirectPostre35 = Math.abs(price - 35) < 0.01;
+                const isDirectDonaJr15 = Math.abs(price - 15) < 0.01;
                 const prod = products.find(p => p.price === price);
                 const displayPrice = price === 6.5 ? '$6.50' : `$${price}`;
-                const itemNameForClick = `Pan ${displayPrice}`;
+                const itemNameForClick = isDirectPostre35
+                  ? 'Postre $35'
+                  : isDirectDonaJr15
+                    ? 'Dona Junior $15'
+                    : `Pan ${displayPrice}`;
+                const itemProductIdForClick = isDirectPostre35
+                  ? 'p_pastel_35'
+                  : isDirectDonaJr15
+                    ? 'p_dona_junior_15'
+                    : prod?.id;
                 return (
                   <button
                     key={price}
                     id={`price-btn-${price}`}
                     type="button"
-                    onClick={() => handleAddPrice(price, itemNameForClick, prod?.id)}
+                    onClick={() => handleAddPrice(price, itemNameForClick, itemProductIdForClick)}
                     className="touch-pos-btn select-none group relative bg-[#FAF8F6] hover:bg-[#FFF5F0] active:bg-[#FFEAE0] border-2 border-[#D5CFC5] hover:border-[#D95D39] active:border-[#D95D39] rounded-xl sm:rounded-2xl p-1 sm:p-1.5 flex flex-col items-center justify-center transition-all duration-75 active:scale-95 shadow-2xs hover:shadow-xs h-[74px] sm:h-[80px] lg:h-[86px] cursor-pointer"
+                    title={isDirectPostre35 ? 'Postre $35 (Barra Fría)' : isDirectDonaJr15 ? 'Dona Junior $15 (Barra Fría)' : itemNameForClick}
                   >
                     <div className="absolute top-1.5 left-2">
                       <span className="bg-white text-slate-700 px-1 py-0.2 rounded text-[9px] sm:text-[10px] border border-[#E5E1DA] font-bold font-mono">
@@ -1970,6 +2026,17 @@ export const PosCounter: React.FC<PosCounterProps> = ({
                     }`}>
                       {displayPrice}
                     </div>
+
+                    {isDirectPostre35 && (
+                      <span className="text-[8.5px] sm:text-[9px] font-black uppercase tracking-tight text-pink-700 leading-none mt-0.5">
+                        Postre
+                      </span>
+                    )}
+                    {isDirectDonaJr15 && (
+                      <span className="text-[8.5px] sm:text-[9px] font-black uppercase tracking-tight text-rose-700 leading-none mt-0.5">
+                        Dona Jr
+                      </span>
+                    )}
 
                     {/* Live total badge preview when multiplier > 1 */}
                     {selectedMultiplier > 1 && (
@@ -2298,7 +2365,11 @@ export const PosCounter: React.FC<PosCounterProps> = ({
                   setShowPostresModal(true);
                 }}
                 className="touch-pos-btn select-none group relative bg-gradient-to-b from-pink-50 to-rose-100 hover:from-pink-100 active:from-rose-200 border-2 border-pink-300 hover:border-pink-500 rounded-xl px-2 py-1.5 flex items-center justify-between transition-all duration-75 active:scale-95 shadow-2xs h-[46px] sm:h-[48px] flex-1 min-w-[110px] sm:min-w-[120px] cursor-pointer"
-                title="Postres: Pastel $65, Pastel $35, Galletas $65, Gelatina $20, Arroz con Leche $25"
+                title={
+                  isZakia
+                    ? 'Postres: Pastel $65, Pastel $35, Galletas $50, Gelatina $20, Arroz con Leche $25'
+                    : 'Postres: Pastel $65, Pastel $35, Galletas $65, Gelatina $20, Arroz con Leche $25'
+                }
               >
                 <div className="flex items-center gap-1.5 min-w-0">
                   <span className="text-base shrink-0">🍰</span>
@@ -2310,7 +2381,7 @@ export const PosCounter: React.FC<PosCounterProps> = ({
                 <ChevronDown className="w-3.5 h-3.5 text-pink-800 shrink-0 ml-1 group-hover:translate-y-0.5 transition-transform" />
               </button>
 
-              {/* 8b. GALLETAS (Abre Ventana Emergente: $35, $50, $65) */}
+              {/* 8b. GALLETAS (Zakia: $35 y $50; Refugio: $35, $50 y $65) */}
               <button
                 id="companion-btn-galletas-dropdown"
                 type="button"
@@ -2319,13 +2390,15 @@ export const PosCounter: React.FC<PosCounterProps> = ({
                   setShowGalletasModal(true);
                 }}
                 className="touch-pos-btn select-none group relative bg-gradient-to-b from-amber-50 via-yellow-50 to-amber-100 hover:from-amber-100 active:from-amber-200 border-2 border-amber-400 hover:border-amber-600 rounded-xl px-2 py-1.5 flex items-center justify-between transition-all duration-75 active:scale-95 shadow-2xs h-[46px] sm:h-[48px] flex-1 min-w-[110px] sm:min-w-[120px] cursor-pointer"
-                title="Galletas: $35, $50 o $65"
+                title={isZakia ? 'Galletas Zakia: $35 o $50' : 'Galletas: $35, $50 o $65'}
               >
                 <div className="flex items-center gap-1.5 min-w-0">
                   <span className="text-base shrink-0">🍪</span>
                   <div className="text-left leading-tight">
                     <div className="text-[11px] sm:text-xs font-black text-amber-950 whitespace-nowrap">GALLETAS</div>
-                    <div className="text-[8px] sm:text-[8.5px] font-bold text-amber-800 leading-none mt-0.5 whitespace-nowrap">35 / 50 / 65</div>
+                    <div className="text-[8px] sm:text-[8.5px] font-bold text-amber-800 leading-none mt-0.5 whitespace-nowrap">
+                      {isZakia ? '35 / 50' : '35 / 50 / 65'}
+                    </div>
                   </div>
                 </div>
                 <ChevronDown className="w-3.5 h-3.5 text-amber-800 shrink-0 ml-1 group-hover:translate-y-0.5 transition-transform" />
@@ -3789,26 +3862,30 @@ export const PosCounter: React.FC<PosCounterProps> = ({
                 )}
               </button>
 
-              {/* 3. Galletas $65 */}
+              {/* 3. Galletas ($50 solo en Zakia, $65 en El Refugio) */}
               <button
-                id="postre-opt-galletas-65"
+                id={isZakia ? 'postre-opt-galletas-50-zakia' : 'postre-opt-galletas-65'}
                 type="button"
                 onClick={() => {
-                  handleAddPrice(65, 'Galletas $65', 'p_galletas_65');
+                  if (isZakia) {
+                    handleAddPrice(50, 'Galletas $50', 'p_galletas_50');
+                  } else {
+                    handleAddPrice(65, 'Galletas $65', 'p_galletas_65');
+                  }
                   setShowPostresModal(false);
                 }}
                 className="group relative bg-gradient-to-b from-amber-50 to-white hover:from-amber-100 hover:to-amber-50 border-2 border-amber-300 hover:border-amber-500 rounded-2xl p-3 flex flex-col items-center justify-center text-center transition-all active:scale-95 shadow-sm hover:shadow-md cursor-pointer h-28"
               >
                 <span className="text-3xl mb-1">🍪</span>
                 <span className="text-2xl font-black text-amber-950 group-hover:text-amber-700 tracking-tight">
-                  $65
+                  {isZakia ? '$50' : '$65'}
                 </span>
                 <span className="text-xs font-black text-amber-900 mt-0.5">
-                  Galletas $65
+                  {isZakia ? 'Galletas $50' : 'Galletas $65'}
                 </span>
                 {selectedMultiplier > 1 && (
                   <span className="mt-1 bg-amber-600 text-white text-[9px] font-black px-1.5 py-0.2 rounded-full shadow-xs">
-                    =${selectedMultiplier * 65}
+                    =${selectedMultiplier * (isZakia ? 50 : 65)}
                   </span>
                 )}
               </button>
@@ -4145,7 +4222,7 @@ export const PosCounter: React.FC<PosCounterProps> = ({
               </button>
             </div>
 
-            <div className="grid grid-cols-3 gap-2.5 my-4">
+            <div className={`grid ${isZakia ? 'grid-cols-2' : 'grid-cols-3'} gap-2.5 my-4`}>
               {/* 1. Galletas $35 */}
               <button
                 id="galletas-opt-35"
@@ -4194,29 +4271,31 @@ export const PosCounter: React.FC<PosCounterProps> = ({
                 )}
               </button>
 
-              {/* 3. Galletas $65 */}
-              <button
-                id="galletas-opt-65"
-                type="button"
-                onClick={() => {
-                  handleAddPrice(65, 'Galletas $65', 'p_galletas_65');
-                  setShowGalletasModal(false);
-                }}
-                className="group relative bg-gradient-to-b from-orange-50 to-white hover:from-orange-100 hover:to-orange-50 border-2 border-orange-400 hover:border-orange-600 rounded-2xl p-3 flex flex-col items-center justify-center text-center transition-all active:scale-95 shadow-sm hover:shadow-md cursor-pointer h-32"
-              >
-                <span className="text-3xl mb-1">🍪</span>
-                <span className="text-2xl font-black text-orange-950 group-hover:text-orange-700 tracking-tight">
-                  $65
-                </span>
-                <span className="text-xs font-black text-orange-900 mt-0.5">
-                  Galletas $65
-                </span>
-                {selectedMultiplier > 1 && (
-                  <span className="mt-1 bg-orange-600 text-white text-[9px] font-black px-1.5 py-0.2 rounded-full shadow-xs">
-                    =${selectedMultiplier * 65}
+              {/* 3. Galletas $65 (Solo El Refugio; en Zakia el precio es $50) */}
+              {!isZakia && (
+                <button
+                  id="galletas-opt-65"
+                  type="button"
+                  onClick={() => {
+                    handleAddPrice(65, 'Galletas $65', 'p_galletas_65');
+                    setShowGalletasModal(false);
+                  }}
+                  className="group relative bg-gradient-to-b from-orange-50 to-white hover:from-orange-100 hover:to-orange-50 border-2 border-orange-400 hover:border-orange-600 rounded-2xl p-3 flex flex-col items-center justify-center text-center transition-all active:scale-95 shadow-sm hover:shadow-md cursor-pointer h-32"
+                >
+                  <span className="text-3xl mb-1">🍪</span>
+                  <span className="text-2xl font-black text-orange-950 group-hover:text-orange-700 tracking-tight">
+                    $65
                   </span>
-                )}
-              </button>
+                  <span className="text-xs font-black text-orange-900 mt-0.5">
+                    Galletas $65
+                  </span>
+                  {selectedMultiplier > 1 && (
+                    <span className="mt-1 bg-orange-600 text-white text-[9px] font-black px-1.5 py-0.2 rounded-full shadow-xs">
+                      =${selectedMultiplier * 65}
+                    </span>
+                  )}
+                </button>
+              )}
             </div>
 
             <button

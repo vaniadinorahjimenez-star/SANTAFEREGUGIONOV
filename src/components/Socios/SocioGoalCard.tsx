@@ -52,7 +52,7 @@ export const SocioWelcomeAnimation: React.FC<SocioWelcomeAnimationProps> = ({
           accentText: 'text-[#6EE7D8]',
           ring: 'border-[#6EE7D8]/35 bg-[#6EE7D8]/15',
           title: '¡A brillar en Barra Fría!',
-          subtitle: 'Pasteles, galletas $65 y donas junior suman a tu comisión.',
+          subtitle: 'Pasteles, postres $35, galletas y donas junior ($15) suman a tu comisión.',
           Icon: Snowflake
         }
       : portal === 'mostrador_panaderos'

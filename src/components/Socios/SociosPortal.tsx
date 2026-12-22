@@ -705,7 +705,7 @@ export const SociosPortal: React.FC<SociosPortalProps> = ({
                         Barra Fría
                       </h3>
                       <p className="text-sm text-[#C4DBD9] mt-0.5 truncate">
-                        Pastel $65 y $35 · Galletas $65 · Dona Junior
+                        Pastel/Postre $65 y $35 · Galletas · Dona Junior $15
                       </p>
                     </div>
                   </div>
@@ -2360,7 +2360,7 @@ export const SociosPortal: React.FC<SociosPortalProps> = ({
               {isRoscas ? 'Roscas y Esferas' : 'Barra Fría'}
             </h1>
             <p className="text-[11px] font-medium text-[#7A6B61] truncate">
-              Desde {report.portalStartDateLabel} · {isRoscas ? 'Comisión 5%' : 'Pastel $9/$5 · Galletas $65 y Dona Jr 5%'}
+              Desde {report.portalStartDateLabel} · {isRoscas ? 'Comisión 5%' : 'Postre $9/$5 · Galletas y Dona Jr $15 (5%)'}
             </p>
           </div>
 
@@ -2492,7 +2492,7 @@ export const SociosPortal: React.FC<SociosPortalProps> = ({
                     </>
                   ) : (
                     <>
-                      Pastel $65 ($9/pz) · Pastel $35 ($5/pz) · Galletas $65 (5%) · Dona Junior (5%)
+                      Pastel $65 ($9/pz) · Postre $35 ($5/pz) · Galletas $65/$50 Zakia (5%) · Dona Jr $15 (5%)
                     </>
                   )}
                 </p>
@@ -2555,21 +2555,21 @@ export const SociosPortal: React.FC<SociosPortalProps> = ({
                     </p>
                   </div>
                   <div className="rounded-xl bg-white/8 px-3 py-2">
-                    <p className="text-white/75">Pastel $35 ({report.barraFriaBreakdown.pastel35.pieces} pzas)</p>
+                    <p className="text-white/75">Postre / Pastel $35 ({report.barraFriaBreakdown.pastel35.pieces} pzas)</p>
                     <p className="font-bold text-sm text-[#6EE7D8] tabular-nums mt-0.5">
                       Com. {formatMoney(report.barraFriaBreakdown.pastel35.commission, true)}
                       <span className="text-[10px] font-normal text-white/60 ml-1">($5/pz)</span>
                     </p>
                   </div>
                   <div className="rounded-xl bg-white/8 px-3 py-2">
-                    <p className="text-white/75">Galletas $65 ({report.barraFriaBreakdown.galletas65.pieces} pzas)</p>
+                    <p className="text-white/75">Galletas ({report.barraFriaBreakdown.galletas65.pieces} pzas)</p>
                     <p className="font-bold text-sm text-[#6EE7D8] tabular-nums mt-0.5">
                       Com. {formatMoney(report.barraFriaBreakdown.galletas65.commission, true)}
                       <span className="text-[10px] font-normal text-white/60 ml-1">(5%)</span>
                     </p>
                   </div>
                   <div className="rounded-xl bg-white/8 px-3 py-2">
-                    <p className="text-white/75">Dona Junior ({report.barraFriaBreakdown.donaJunior.pieces} pzas)</p>
+                    <p className="text-white/75">Dona Junior / $15 ({report.barraFriaBreakdown.donaJunior.pieces} pzas)</p>
                     <p className="font-bold text-sm text-[#6EE7D8] tabular-nums mt-0.5">
                       Com. {formatMoney(report.barraFriaBreakdown.donaJunior.commission, true)}
                       <span className="text-[10px] font-normal text-white/60 ml-1">(5%)</span>

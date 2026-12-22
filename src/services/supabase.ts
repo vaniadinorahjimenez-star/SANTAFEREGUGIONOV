@@ -967,7 +967,7 @@ export async function fetchSociosHistoricalDataset(options?: {
 
   const fetchDeliveryTickets = async (): Promise<SaleTicket[]> => {
     const out: SaleTicket[] = [];
-    for (let page = 0; page < 5; page++) {
+    for (let page = 0; page < 15; page++) {
       const from = page * pageSize;
       const to = from + pageSize - 1;
       const { data, error } = await client
@@ -989,7 +989,7 @@ export async function fetchSociosHistoricalDataset(options?: {
 
   const fetchRecentBranchTickets = async (): Promise<SaleTicket[]> => {
     const out: SaleTicket[] = [];
-    for (let page = 0; page < 15; page++) {
+    for (let page = 0; page < 50; page++) {
       const from = page * pageSize;
       const to = from + pageSize - 1;
       const { data, error } = await client
@@ -1109,7 +1109,7 @@ export async function fetchHistoryMonthDataset(
   const pageSize = 1000;
   const fetchMonthTickets = async (): Promise<SaleTicket[]> => {
     const out: SaleTicket[] = [];
-    for (let page = 0; page < 20; page++) {
+    for (let page = 0; page < 40; page++) {
       const from = page * pageSize;
       const to = from + pageSize - 1;
       const { data, error } = await client

@@ -122,6 +122,9 @@ export function isNonBreadProduct(item: { name?: string; category?: string; prod
     idLower.startsWith('p_gelatina') ||
     idLower.startsWith('p_arroz_leche') ||
     idLower.startsWith('p_pastel') ||
+    idLower === 'p35_bread' ||
+    nameLower === 'pan $35' ||
+    nameLower === 'pan de $35' ||
     idLower.startsWith('p_galletas') ||
     idLower.startsWith('p_domo') ||
     idLower.startsWith('p_nata') ||

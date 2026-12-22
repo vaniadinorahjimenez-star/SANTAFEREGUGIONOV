@@ -238,16 +238,21 @@ export function computeRoscaEsferaCommission(
  * Clasifica si un artículo pertenece a los productos comisionables de Barra Fría
  * a partir del 25 de noviembre 2026:
  * - Pastel $65 ($9 por pieza)
- * - Pastel $35 ($5 por pieza)
- * - Galletas $65 (5% sobre venta)
- * - Dona Junior $15 (5% sobre venta) — excluye Dona Especial $20 y Dona Mini $8
+ * - Pastel / Postre $35 ($5 por pieza) — incluye productos unitarios marcados directos de $35 en mostrador
+ * - Galletas $65 (5% sobre venta) — y en Zakia también Galletas $50 (5% sobre venta)
+ * - Dona Junior $15 (5% sobre venta) — incluye productos unitarios marcados directos de $15 en mostrador; excluye Dona Especial $20 y Dona Mini $8
  */
-export function classifyBarraFriaItem(item: TicketItem): BarraFriaItemKind | null {
+export function classifyBarraFriaItem(
+  item: TicketItem,
+  options?: { branch?: BranchId; isDelivery?: boolean }
+): BarraFriaItemKind | null {
   const idNorm = normalizeText(item.productId);
   const nameNorm = normalizeText(item.name);
   const qty = Number(item.quantity) || 0;
   const rawPrice = Number(item.price) || (qty > 0 ? (Number(item.total) || 0) / qty : 0);
   const price = Math.round(rawPrice * 100) / 100;
+  const isDelivery = Boolean(options?.isDelivery);
+  const isZakiaBranch = options?.branch === 'zakia';
 
   // 1. Pastel $65 ($9 por pieza)
   if (idNorm === 'p_pastel_65') return 'pastel_65';
@@ -255,13 +260,16 @@ export function classifyBarraFriaItem(item: TicketItem): BarraFriaItemKind | nul
     return 'pastel_65';
   }
 
-  // 2. Pastel $35 ($5 por pieza)
+  // 2. Pastel / Postre $35 ($5 por pieza)
   if (idNorm === 'p_pastel_35') return 'pastel_35';
-  if (nameNorm.includes('pastel') && (Math.abs(price - 35) < 0.01 || /\b35\b/.test(nameNorm))) {
+  if (
+    (nameNorm.includes('pastel') || nameNorm.includes('postre')) &&
+    (Math.abs(price - 35) < 0.01 || /\b35\b/.test(nameNorm))
+  ) {
     return 'pastel_35';
   }
 
-  // 3. Galletas $65 (5% sobre venta) — no incluir Galletas $35 ni $50
+  // 3. Galletas $65 (5% sobre venta); en Zakia el precio de galletas es $50 y también comisiona 5%
   if (idNorm === 'p_galletas_65') return 'galletas_65';
   if (
     (nameNorm.includes('galleta') || idNorm.startsWith('p_galletas')) &&
@@ -269,14 +277,90 @@ export function classifyBarraFriaItem(item: TicketItem): BarraFriaItemKind | nul
   ) {
     return 'galletas_65';
   }
+  if (
+    isZakiaBranch &&
+    (idNorm === 'p_galletas_50' ||
+      ((nameNorm.includes('galleta') || idNorm.startsWith('p_galletas')) &&
+        (Math.abs(price - 50) < 0.01 || /\b50\b/.test(nameNorm))))
+  ) {
+    return 'galletas_65';
+  }
 
-  // 4. Dona Junior $15 (5% sobre venta) — excluir explícitamente Dona Especial $20 y Dona Mini $8
-  if (idNorm === 'p_dona_especial_20' || nameNorm.includes('especial') || nameNorm.includes('mini')) {
+  // 4. Productos unitarios marcados directos de $35 en mostrador -> contabilizar como Postre $35 en Barra Fría
+  if (!isDelivery && Math.abs(price - 35) < 0.01) {
+    const isExcludedDirect35 =
+      idNorm === 'p_esfera_35' ||
+      idNorm.startsWith('p_esfera') ||
+      nameNorm.includes('esfera') ||
+      idNorm.startsWith('p_rosca') ||
+      nameNorm.includes('rosca') ||
+      idNorm.startsWith('p_leche') ||
+      nameNorm.includes('leche') ||
+      nameNorm.includes('lechita') ||
+      idNorm.startsWith('p_cafe') ||
+      nameNorm.includes('cafe') ||
+      nameNorm.includes('capuccino') ||
+      nameNorm.includes('americano') ||
+      idNorm.startsWith('p_galletas') ||
+      nameNorm.includes('galleta') ||
+      idNorm.startsWith('p_choco') ||
+      nameNorm.includes('chocolate') ||
+      nameNorm.includes('abuelita') ||
+      idNorm.startsWith('p_paleta') ||
+      nameNorm.includes('paleta') ||
+      idNorm.startsWith('p_domo') ||
+      nameNorm.includes('domo') ||
+      nameNorm.includes('charola');
+
+    if (!isExcludedDirect35) {
+      return 'pastel_35';
+    }
+  }
+
+  // 5. Dona Junior $15 (5% sobre venta) — excluir explícitamente Dona Especial $20 y Dona Mini $8
+  if (
+    idNorm === 'p_dona_especial_20' ||
+    idNorm === 'p8' ||
+    (nameNorm.includes('dona') && (nameNorm.includes('especial') || nameNorm.includes('mini')))
+  ) {
     return null;
   }
   if (idNorm === 'p_dona_junior_15') return 'dona_junior';
   if (nameNorm.includes('dona') && nameNorm.includes('junior')) {
     return 'dona_junior';
+  }
+
+  // Productos unitarios marcados directos de $15 en mostrador -> contabilizar como Dona Junior $15 (5%)
+  if (!isDelivery && Math.abs(price - 15) < 0.01) {
+    const isExcludedDirect15 =
+      idNorm.startsWith('p_leche') ||
+      nameNorm.includes('leche') ||
+      nameNorm.includes('lechita') ||
+      idNorm.startsWith('p_cafe') ||
+      nameNorm.includes('cafe') ||
+      nameNorm.includes('capuccino') ||
+      nameNorm.includes('americano') ||
+      idNorm.startsWith('p_galletas') ||
+      nameNorm.includes('galleta') ||
+      idNorm.startsWith('p_gelatina') ||
+      nameNorm.includes('gelatina') ||
+      idNorm.startsWith('p_arroz') ||
+      nameNorm.includes('arroz') ||
+      idNorm.startsWith('p_domo') ||
+      nameNorm.includes('domo') ||
+      nameNorm.includes('charola') ||
+      idNorm.startsWith('p_rosca') ||
+      nameNorm.includes('rosca') ||
+      idNorm.startsWith('p_esfera') ||
+      nameNorm.includes('esfera') ||
+      idNorm.startsWith('p_paleta') ||
+      nameNorm.includes('paleta') ||
+      idNorm.startsWith('p_choco') ||
+      nameNorm.includes('abuelita');
+
+    if (!isExcludedDirect15) {
+      return 'dona_junior';
+    }
   }
 
   return null;
@@ -296,8 +380,11 @@ export function computeBarraFriaCommission(
   return Math.round(revenue * BARRA_FRIA_PERCENT_COMMISSION_RATE * 100) / 100;
 }
 
-export function isBarraFriaPostreItem(item: TicketItem): boolean {
-  return classifyBarraFriaItem(item) !== null;
+export function isBarraFriaPostreItem(
+  item: TicketItem,
+  options?: { branch?: BranchId; isDelivery?: boolean }
+): boolean {
+  return classifyBarraFriaItem(item, options) !== null;
 }
 
 function getCanonicalProductDisplay(
@@ -310,8 +397,14 @@ function getCanonicalProductDisplay(
   const rawName = (item.name || '').trim();
 
   if (barraFriaKind === 'pastel_65' || idNorm === 'p_pastel_65') return { key: 'pastel_65', name: 'Pastel $65' };
-  if (barraFriaKind === 'pastel_35' || idNorm === 'p_pastel_35') return { key: 'pastel_35', name: 'Pastel $35' };
-  if (barraFriaKind === 'galletas_65' || idNorm === 'p_galletas_65') return { key: 'galletas_65', name: 'Galletas $65' };
+  if (barraFriaKind === 'pastel_35' || idNorm === 'p_pastel_35') return { key: 'pastel_35', name: 'Postre / Pastel $35' };
+  if (barraFriaKind === 'galletas_65') {
+    if (idNorm === 'p_galletas_50' || Math.abs(price - 50) < 0.01) {
+      return { key: 'galletas_50_zakia', name: 'Galletas $50 (Zakia)' };
+    }
+    return { key: 'galletas_65', name: 'Galletas $65' };
+  }
+  if (idNorm === 'p_galletas_65') return { key: 'galletas_65', name: 'Galletas $65' };
   if (barraFriaKind === 'dona_junior' || idNorm === 'p_dona_junior_15') return { key: 'dona_junior_15', name: 'Dona Junior $15' };
 
   if (idNorm === 'p_rosca_50') return { key: 'rosca_50', name: 'Rosca Bolsita $50' };
@@ -880,8 +973,10 @@ export function buildSocioReport(
     const tDate = getTicketDate(ticket);
     if (!tDate || tDate < portalStartDate || tDate < startDate || tDate > endDate) continue;
 
+    const isDeliveryTicket = isTicketDeliveryRecord(ticket);
+
     // Para Roscas, los tickets de reparto se procesan en el bloque unificado de Reparto de Simón (atribuidos a El Refugio sin duplicados)
-    if (portal === 'roscas' && isTicketDeliveryRecord(ticket)) continue;
+    if (portal === 'roscas' && isDeliveryTicket) continue;
 
     const branch: BranchId = ticket.branch === 'zakia' ? 'zakia' : 'refugio';
 
@@ -894,7 +989,7 @@ export function buildSocioReport(
       if (portal === 'roscas') {
         subCategory = classifyRoscaEsferaItem(item);
       } else {
-        const bfKind = classifyBarraFriaItem(item);
+        const bfKind = classifyBarraFriaItem(item, { branch, isDelivery: isDeliveryTicket });
         if (bfKind) {
           subCategory = 'postre';
           barraFriaKind = bfKind;
