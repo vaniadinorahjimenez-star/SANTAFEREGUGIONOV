@@ -633,7 +633,7 @@ export const BaguetteOrdersManager: React.FC<BaguetteOrdersManagerProps> = ({
       reference?: string;
     }
   ) => {
-    if (!checkoutOrder) return;
+    if (!checkoutOrder || checkoutOrder.paymentStatus === 'pagado') return;
     const orderTotal = getOrderTotalAmount(checkoutOrder);
     const orderPieces = getOrderTotalPieces(checkoutOrder);
     const now = new Date();
@@ -669,7 +669,7 @@ export const BaguetteOrdersManager: React.FC<BaguetteOrdersManagerProps> = ({
       const change = extra?.change !== undefined ? extra.change : Math.max(0, amountPaid - orderTotal);
 
       const saleTicket: SaleTicket = {
-        id: `tkt_bag_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        id: `tkt_bag_${paidOrder.id}`,
         folio: ticketFolio,
         branch: getOrderBranch(paidOrder),
         timestamp: now.toISOString(),

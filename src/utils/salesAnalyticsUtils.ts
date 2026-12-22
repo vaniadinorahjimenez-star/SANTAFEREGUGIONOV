@@ -605,6 +605,8 @@ export function calculateDailyMetrics(
   const orderPieces = repartoDetails.totalPieces;
 
   // 3. PIDE Y RECOGE EN TIENDA / VIP (solo cuando aplica)
+  // Nota: Los Pedidos Baguettes ya pagados generan un SaleTicket (tkt_bag_*) que ya se contabilizó en Mostrador/Caja.
+  // Excluirlos aquí evita duplicar sus montos y piezas.
   let storePickupSales = 0;
   let storePickupPieces = 0;
   let storePickupCount = 0;
@@ -614,6 +616,11 @@ export function calculateDailyMetrics(
       : orders.filter(o => extractOrderDate(o) === targetDate);
     for (const o of dayOrders) {
       if (isDeliveryOrder(o)) continue;
+      const isBaguetteOrder =
+        o.origin === 'pedidos_baguettes' ||
+        (o.id && o.id.startsWith('bag_')) ||
+        (o.folio && o.folio.toUpperCase().startsWith('BAG-'));
+      if (isBaguetteOrder && o.paymentStatus === 'pagado') continue;
       storePickupCount++;
       storePickupSales += getOrderCollectedAmount(o);
       for (const it of o.items) storePickupPieces += it.quantity;

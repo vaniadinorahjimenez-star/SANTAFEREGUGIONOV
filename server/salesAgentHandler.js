@@ -345,8 +345,14 @@ function buildAnalyticsFromCollections(collections, searchTerms) {
   }
 
   // 3. Special Bakery Orders (productos vendidos en pedidos especiales)
+  // Excluir Pedidos Baguettes ya pagados porque ya fueron contabilizados vía su SaleTicket (tkt_bag_*) en el paso 1
   for (const o of orders) {
     if (!o || o.status === 'cancelado') continue;
+    const isBaguetteOrder =
+      o.origin === 'pedidos_baguettes' ||
+      String(o.id || '').startsWith('bag_') ||
+      String(o.folio || '').toUpperCase().startsWith('BAG-');
+    if (isBaguetteOrder && o.paymentStatus === 'pagado') continue;
     const dateStr = extractDateStr(o);
     if (!dateStr) continue;
     const monthKey = dateStr.slice(0, 7);

@@ -42,6 +42,7 @@ import {
   formatCompactMoney,
   formatMoney,
   stepAnchorDate,
+  stepVipCutoffAnchorDate,
   verifyPartnerPassword
 } from './sociosAnalytics';
 import { SocioGoalCard, SocioWelcomeAnimation } from './SocioGoalCard';
@@ -137,7 +138,7 @@ export const SociosPortal: React.FC<SociosPortalProps> = ({
     setIsLoadingCloud(true);
     try {
       const data = await fetchSociosHistoricalDataset({
-        roscasStartDate: '2026-11-20',
+        roscasStartDate: '2026-11-16',
         repartoStartDate: '2026-11-01'
       });
       if (data) {
@@ -299,7 +300,11 @@ export const SociosPortal: React.FC<SociosPortalProps> = ({
   };
 
   const handleStepPeriod = (dir: -1 | 1) => {
-    setAnchorDate(prev => stepAnchorDate(timeframe, prev, dir));
+    setAnchorDate(prev =>
+      activePortal === 'mostrador_panaderos'
+        ? stepVipCutoffAnchorDate(timeframe, prev, dir)
+        : stepAnchorDate(timeframe, prev, dir)
+    );
     setSelectedBucketKey(null);
     setShowAllSales(false);
   };
@@ -762,7 +767,7 @@ export const SociosPortal: React.FC<SociosPortalProps> = ({
                         Mostrador y Panaderos
                       </h3>
                       <p className="text-sm text-[#DECBD6] mt-0.5 truncate">
-                        1% ventas diarias · 1 dic al 7 ene · El Refugio y Zakia
+                        1% ventas diarias · Cortes del 16 al 15 · El Refugio y Zakia
                       </p>
                     </div>
                   </div>
@@ -1188,7 +1193,7 @@ export const SociosPortal: React.FC<SociosPortalProps> = ({
                 Socios VIP · Mostrador y Panaderos
               </h1>
               <p className="text-[11px] font-medium text-[#7A6B61] truncate">
-                Del 1 dic 2026 al 7 ene 2027 · 1% ventas diarias
+                Corte mensual del 16 al 15 · 1% ventas diarias
               </p>
             </div>
 
@@ -1272,14 +1277,14 @@ export const SociosPortal: React.FC<SociosPortalProps> = ({
             </div>
           </section>
 
-          {/* Selector de Periodo: Día / Semana / Mes */}
+          {/* Selector de Periodo: Día / Semana / Corte 16→15 */}
           <section className="bg-white rounded-2xl border border-[#E7DFD3] p-3 space-y-3">
             <div className="grid grid-cols-3 gap-1.5 bg-[#F4EFE7] p-1 rounded-xl">
               {(
                 [
                   { id: 'dia', label: 'Por Día' },
                   { id: 'semana', label: 'Por Semana' },
-                  { id: 'mes', label: 'Por Mes' }
+                  { id: 'mes', label: 'Corte 16→15' }
                 ] as const
               ).map(tab => {
                 const active = timeframe === tab.id;
@@ -1341,6 +1346,42 @@ export const SociosPortal: React.FC<SociosPortalProps> = ({
                 className="min-h-[44px] min-w-[44px] rounded-xl border border-[#E7DFD3] bg-[#FAF7F2] text-[#3C3028] hover:bg-[#F2EAE0] active:scale-[0.97] transition flex items-center justify-center"
               >
                 <ChevronRight className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* Accesos rápidos de cortes mensuales día 15 */}
+            <div className="grid grid-cols-2 gap-2 pt-1 border-t border-[#F0E8DC]">
+              <button
+                type="button"
+                onClick={() => {
+                  setTimeframe('mes');
+                  setAnchorDate('2026-12-15');
+                  setSelectedBucketKey(null);
+                  setShowAllSales(false);
+                }}
+                className={`min-h-[38px] px-3 rounded-xl text-xs font-bold border transition ${
+                  timeframe === 'mes' && vipTeamReport.startDate === '2026-11-16' && vipTeamReport.endDate === '2026-12-15'
+                    ? 'bg-[#261822] text-[#F5C77E] border-[#261822]'
+                    : 'bg-[#FAF7F2] text-[#4A3B31] border-[#E5DACB] hover:border-[#8A3B52]'
+                }`}
+              >
+                16 Nov – 15 Dic
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setTimeframe('mes');
+                  setAnchorDate('2027-01-15');
+                  setSelectedBucketKey(null);
+                  setShowAllSales(false);
+                }}
+                className={`min-h-[38px] px-3 rounded-xl text-xs font-bold border transition ${
+                  timeframe === 'mes' && vipTeamReport.startDate === '2026-12-16' && vipTeamReport.endDate === '2027-01-15'
+                    ? 'bg-[#261822] text-[#F5C77E] border-[#261822]'
+                    : 'bg-[#FAF7F2] text-[#4A3B31] border-[#E5DACB] hover:border-[#8A3B52]'
+                }`}
+              >
+                16 Dic – 15 Ene
               </button>
             </div>
           </section>
@@ -1428,7 +1469,7 @@ export const SociosPortal: React.FC<SociosPortalProps> = ({
                 {vipTeamReport.isBeforeStartDate ? (
                   <div className="rounded-xl bg-[#FAF7F2] border border-[#E7DFD3] p-4 text-center">
                     <p className="text-xs font-semibold text-[#5C4E45]">
-                      El conteo de Socios VIP inicia el {vipTeamReport.portalStartDateLabel} y concluye el {vipTeamReport.portalEndDateLabel}.
+                      El conteo de Socios VIP inicia el {vipTeamReport.portalStartDateLabel} con cortes mensuales del 16 al 15 de cada mes.
                     </p>
                   </div>
                 ) : vipTeamReport.isAfterEndDate ? (

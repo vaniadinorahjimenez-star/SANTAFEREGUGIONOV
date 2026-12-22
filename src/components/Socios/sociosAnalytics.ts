@@ -26,18 +26,18 @@ export const SOCIO_START_DATE: Record<SocioPortalType, string> = {
   roscas: '2026-11-20',
   barra_fria: '2026-11-25',
   reparto: '2026-11-01',
-  mostrador_panaderos: '2026-12-01'
+  mostrador_panaderos: '2026-11-16'
 };
 
 export const SOCIO_START_DATE_LABEL: Record<SocioPortalType, string> = {
   roscas: '20 de noviembre 2026',
   barra_fria: '25 de noviembre 2026',
   reparto: '1 de noviembre 2026',
-  mostrador_panaderos: '1 de diciembre 2026'
+  mostrador_panaderos: '16 de noviembre 2026'
 };
 
-export const MOSTRADOR_PANADEROS_END_DATE = '2027-01-07';
-export const MOSTRADOR_PANADEROS_END_DATE_LABEL = '7 de enero 2027';
+export const MOSTRADOR_PANADEROS_END_DATE = '2099-12-31';
+export const MOSTRADOR_PANADEROS_END_DATE_LABEL = 'Corte día 15 de cada mes';
 
 export type BarraFriaItemKind = 'pastel_65' | 'pastel_35' | 'galletas_65' | 'dona_junior';
 
@@ -518,6 +518,64 @@ export function stepAnchorDate(timeframe: SocioTimeframe, anchorDate: string, di
   const d = parseLocalYmd(anchorDate);
   const target = new Date(d.getFullYear(), d.getMonth() + direction, 1, 12, 0, 0);
   return formatLocalDate(target);
+}
+
+/**
+ * Ciclos de corte mensual para Socios VIP (pago los días 15 de cada mes):
+ * Del 16 del mes anterior al 15 del mes de pago (ej. 16 Nov – 15 Dic 2026).
+ */
+export function getVipCutoffCycleBounds(anchorDate: string): {
+  startDate: string;
+  endDate: string;
+  periodTitle: string;
+  periodSubtitle: string;
+} {
+  const today = getTodayString();
+  const d = parseLocalYmd(anchorDate);
+  const year = d.getFullYear();
+  const monthIdx = d.getMonth();
+  const day = d.getDate();
+
+  const startDt = day >= 16
+    ? new Date(year, monthIdx, 16, 12, 0, 0)
+    : new Date(year, monthIdx - 1, 16, 12, 0, 0);
+  const endDt = day >= 16
+    ? new Date(year, monthIdx + 1, 15, 12, 0, 0)
+    : new Date(year, monthIdx, 15, 12, 0, 0);
+
+  const startDate = formatLocalDate(startDt);
+  const endDate = formatLocalDate(endDt);
+  const isCurrentCycle = today >= startDate && today <= endDate;
+
+  const sameYear = startDt.getFullYear() === endDt.getFullYear();
+  const periodTitle = sameYear
+    ? `16 ${SHORT_MONTHS_ES[startDt.getMonth()]} – 15 ${SHORT_MONTHS_ES[endDt.getMonth()]} ${endDt.getFullYear()}`
+    : `16 ${SHORT_MONTHS_ES[startDt.getMonth()]} ${startDt.getFullYear()} – 15 ${SHORT_MONTHS_ES[endDt.getMonth()]} ${endDt.getFullYear()}`;
+
+  const periodSubtitle = isCurrentCycle
+    ? `Corte en curso · Pago 15 de ${FULL_MONTHS_ES[endDt.getMonth()]}`
+    : `Corte día 15 · Pago 15 de ${FULL_MONTHS_ES[endDt.getMonth()]} ${endDt.getFullYear()}`;
+
+  return {
+    startDate,
+    endDate,
+    periodTitle,
+    periodSubtitle
+  };
+}
+
+export function stepVipCutoffAnchorDate(
+  timeframe: SocioTimeframe,
+  anchorDate: string,
+  direction: -1 | 1
+): string {
+  if (timeframe !== 'mes') {
+    return stepAnchorDate(timeframe, anchorDate, direction);
+  }
+  const { endDate } = getVipCutoffCycleBounds(anchorDate);
+  const endDt = parseLocalYmd(endDate);
+  const nextEnd = new Date(endDt.getFullYear(), endDt.getMonth() + direction, 15, 12, 0, 0);
+  return formatLocalDate(nextEnd);
 }
 
 export function formatMoney(amount: number, showCents = true): string {
@@ -2052,10 +2110,18 @@ function getVipOrderDate(v: VipOrder): string {
   return typeof raw === 'string' ? raw.slice(0, 10) : '';
 }
 
+function isBaguetteOrderRecord(o: BakeryOrder): boolean {
+  return Boolean(
+    o.origin === 'pedidos_baguettes' ||
+    (o.id && o.id.startsWith('bag_')) ||
+    (o.folio && o.folio.toUpperCase().startsWith('BAG-'))
+  );
+}
+
 /**
  * Construye el reporte en tiempo real para Socios VIP (Mostrador y Panaderos):
  * 1% del total de ventas diarias (Mostradores El Refugio + Zakia + Reparto sin duplicados + Pedidos VIP),
- * dividido equitativamente entre los 11 integrantes del 1 de diciembre 2026 al 7 de enero 2027.
+ * dividido equitativamente entre los 11 integrantes con cortes mensuales del 16 al 15 de cada mes.
  */
 export function buildMostradorPanaderosReport(
   tickets: SaleTicket[],
@@ -2066,7 +2132,10 @@ export function buildMostradorPanaderosReport(
   anchorDate: string,
   cloudDailyDeliveries?: SocioDailyDeliveryInput[]
 ): MostradorPanaderosReport {
-  const bounds = getPeriodBounds(timeframe, anchorDate);
+  const bounds =
+    timeframe === 'mes'
+      ? getVipCutoffCycleBounds(anchorDate)
+      : getPeriodBounds(timeframe, anchorDate);
   const { startDate, endDate, periodTitle } = bounds;
   const portalStartDate = SOCIO_START_DATE.mostrador_panaderos;
   const portalStartDateLabel = SOCIO_START_DATE_LABEL.mostrador_panaderos;
@@ -2134,8 +2203,14 @@ export function buildMostradorPanaderosReport(
     }
   };
 
-  // 1. Tickets (Mostrador El Refugio + Mostrador Zakia + Tickets de Reparto)
+  // 1. Tickets (Mostrador El Refugio + Mostrador Zakia + Pedidos Baguettes cobrados en caja + Tickets de Reparto)
+  const seenTicketIds = new Set<string>();
   for (const t of tickets) {
+    if (!t) continue;
+    const tKey = t.id || t.folio || '';
+    if (tKey && seenTicketIds.has(tKey)) continue;
+    if (tKey) seenTicketIds.add(tKey);
+
     const tDate = getTicketDate(t);
     if (!tDate || !calcDatesSet.has(tDate)) continue;
     const amt = Number(t.total) || 0;
@@ -2223,8 +2298,9 @@ export function buildMostradorPanaderosReport(
     }
   }
 
-  // 3. Pedidos de Reparto (BakeryOrder) sin duplicar
+  // 3. Pedidos de Reparto (BakeryOrder) sin duplicar (nunca re-sumar Pedidos Baguettes ya cobrados en tickets)
   for (const o of orders) {
+    if (isBaguetteOrderRecord(o)) continue;
     if (!isOrderDeliveryRecord(o)) continue;
     const oDate = o.deliveryDate || '';
     if (!oDate || !calcDatesSet.has(oDate)) continue;
@@ -2345,36 +2421,41 @@ export function buildMostradorPanaderosReport(
       });
     }
   } else {
-    const endDt = parseLocalYmd(endDate);
-    const daysInMonth = endDt.getDate();
-    const todayNum = today >= startDate && today <= endDate ? parseLocalYmd(today).getDate() : -1;
-    const weekRanges = [
-      { key: 'w1', label: 'Sem 1', start: 1, end: 7 },
-      { key: 'w2', label: 'Sem 2', start: 8, end: 14 },
-      { key: 'w3', label: 'Sem 3', start: 15, end: 21 },
-      { key: 'w4', label: 'Sem 4', start: 22, end: 28 },
-      ...(daysInMonth > 28 ? [{ key: 'w5', label: 'Sem 5', start: 29, end: daysInMonth }] : [])
-    ];
+    // Ciclo mensual de corte día 15 (16 del mes anterior al 15 del mes actual):
+    // agrupar cronológicamente en bloques de 7 días para manejar el cruce de mes limpiamente.
+    const cycleDates = enumerateDatesInclusive(startDate, endDate, 45);
+    const chunkSize = 7;
+    for (let i = 0; i < cycleDates.length; i += chunkSize) {
+      const slice = cycleDates.slice(i, i + chunkSize);
+      if (slice.length === 0) continue;
+      const sliceStart = slice[0];
+      const sliceEnd = slice[slice.length - 1];
+      const sDt = parseLocalYmd(sliceStart);
+      const eDt = parseLocalYmd(sliceEnd);
+      const sameMonth = sDt.getMonth() === eDt.getMonth();
+      const sublabel = sameMonth
+        ? `${sDt.getDate()}–${eDt.getDate()} ${SHORT_MONTHS_ES[eDt.getMonth()]}`
+        : `${sDt.getDate()} ${SHORT_MONTHS_ES[sDt.getMonth()]}–${eDt.getDate()} ${SHORT_MONTHS_ES[eDt.getMonth()]}`;
 
-    const weekSales = weekRanges.map(() => 0);
-    for (const d of periodDates) {
-      const dayOfMonth = Number(d.slice(8, 10)) || 1;
-      const idx = Math.min(Math.floor((dayOfMonth - 1) / 7), weekRanges.length - 1);
-      weekSales[idx] += dailySalesMap.get(d) || 0;
-    }
-
-    weekRanges.forEach((wr, idx) => {
-      const poolAmt = Math.round(weekSales[idx] * MOSTRADOR_PANADEROS_POOL_RATE * 100) / 100;
+      let chunkSales = 0;
+      for (const d of slice) {
+        if (d >= portalStartDate && d <= portalEndDate) {
+          chunkSales += dailySalesMap.get(d) || 0;
+        }
+      }
+      const poolAmt = Math.round(chunkSales * MOSTRADOR_PANADEROS_POOL_RATE * 100) / 100;
       const memAmt = Math.round((poolAmt / memberCount) * 100) / 100;
+      const semNum = Math.floor(i / chunkSize) + 1;
+
       chartBuckets.push({
-        key: wr.key,
-        label: wr.label,
-        sublabel: `Días ${wr.start}–${wr.end}`,
+        key: `w${semNum}_${sliceStart}`,
+        label: `Sem ${semNum}`,
+        sublabel,
         memberAmount: memAmt,
         poolAmount: poolAmt,
-        isCurrent: todayNum >= wr.start && todayNum <= wr.end
+        isCurrent: today >= sliceStart && today <= sliceEnd
       });
-    });
+    }
   }
 
   let peakBucket: MostradorPanaderosChartBucket | null = null;

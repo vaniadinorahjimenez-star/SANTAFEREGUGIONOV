@@ -962,7 +962,7 @@ export async function fetchSociosHistoricalDataset(options?: {
   if (!client) return null;
 
   const repartoStart = options?.repartoStartDate || '2026-11-01';
-  const roscasStart = options?.roscasStartDate || '2026-11-20';
+  const roscasStart = options?.roscasStartDate || '2026-11-16';
   const pageSize = 1000;
 
   const fetchDeliveryTickets = async (): Promise<SaleTicket[]> => {
@@ -989,7 +989,7 @@ export async function fetchSociosHistoricalDataset(options?: {
 
   const fetchRecentBranchTickets = async (): Promise<SaleTicket[]> => {
     const out: SaleTicket[] = [];
-    for (let page = 0; page < 50; page++) {
+    for (let page = 0; page < 80; page++) {
       const from = page * pageSize;
       const to = from + pageSize - 1;
       const { data, error } = await client
