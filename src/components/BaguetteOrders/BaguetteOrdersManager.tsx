@@ -129,6 +129,15 @@ function normalizeSlotHour(timeStr: string | undefined): string {
   return `${String(h).padStart(2, '0')}:00`;
 }
 
+function parseTimeToMinutes(timeStr: string | undefined): number {
+  const raw = (timeStr || '').trim();
+  const match = raw.match(/^(\d{1,2})(?::(\d{1,2}))?/);
+  if (!match) return 8 * 60;
+  const h = parseInt(match[1], 10);
+  const m = match[2] ? parseInt(match[2], 10) : 0;
+  return (isNaN(h) ? 8 : h) * 60 + (isNaN(m) ? 0 : m);
+}
+
 function getOrderBranch(order: BakeryOrder): BranchId {
   return order.branch === 'zakia' ? 'zakia' : 'refugio';
 }
@@ -252,11 +261,17 @@ export const BaguetteOrdersManager: React.FC<BaguetteOrdersManagerProps> = ({
     return allBaguetteOrders.filter(o => o.deliveryDate === selectedDate);
   }, [allBaguetteOrders, selectedDate]);
 
-  // Pedidos de la fecha y sucursal seleccionada
+  // Pedidos de la fecha y sucursal seleccionada (ordenados por horario de entrega y luego # de pedido)
   const branchDateOrders = useMemo(() => {
     return dateBaguetteOrders
       .filter(o => getOrderBranch(o) === selectedBranch)
-      .sort((a, b) => extractOrderNumber(a) - extractOrderNumber(b));
+      .sort((a, b) => {
+        const slotDiff = normalizeSlotHour(a.deliveryTime).localeCompare(normalizeSlotHour(b.deliveryTime));
+        if (slotDiff !== 0) return slotDiff;
+        const minDiff = parseTimeToMinutes(a.deliveryTime) - parseTimeToMinutes(b.deliveryTime);
+        if (minDiff !== 0) return minDiff;
+        return extractOrderNumber(a) - extractOrderNumber(b);
+      });
   }, [dateBaguetteOrders, selectedBranch]);
 
   // Próximas fechas que ya tienen pedidos de baguettes
@@ -817,6 +832,64 @@ export const BaguetteOrdersManager: React.FC<BaguetteOrdersManagerProps> = ({
       return true;
     });
   }, [branchDateOrders, statusFilter, hourListFilter, searchQuery]);
+
+  // Pedidos agrupados cronológicamente por horario para armar entregas por hora
+  const filteredOrdersByHour = useMemo(() => {
+    const slotMap = new Map<
+      string,
+      {
+        hour: string;
+        hourLabel: string;
+        orders: BakeryOrder[];
+        totalPieces: number;
+        pendingCount: number;
+        readyCount: number;
+        deliveredCount: number;
+      }
+    >();
+
+    filteredBranchOrders.forEach(order => {
+      const slot = normalizeSlotHour(order.deliveryTime);
+      let group = slotMap.get(slot);
+      if (!group) {
+        group = {
+          hour: slot,
+          hourLabel: formatHourLabel12(slot),
+          orders: [],
+          totalPieces: 0,
+          pendingCount: 0,
+          readyCount: 0,
+          deliveredCount: 0
+        };
+        slotMap.set(slot, group);
+      }
+      group.orders.push(order);
+      group.totalPieces += getOrderTotalPieces(order);
+      if (order.deliveryStatus === 'entregado') group.deliveredCount += 1;
+      else if (order.deliveryStatus === 'en_camino') group.readyCount += 1;
+      else group.pendingCount += 1;
+    });
+
+    return Array.from(slotMap.values())
+      .sort((a, b) => a.hour.localeCompare(b.hour))
+      .map(group => {
+        const flavorTotals = new Map<string, number>();
+        group.orders.forEach(order => {
+          (order.items || []).forEach(it => {
+            const qty = Number(it.quantity) || 0;
+            if (qty <= 0) return;
+            const name = (it.name || 'Baguette').trim();
+            flavorTotals.set(name, (flavorTotals.get(name) || 0) + qty);
+          });
+        });
+        return {
+          ...group,
+          flavors: Array.from(flavorTotals.entries())
+            .map(([name, quantity]) => ({ name, quantity }))
+            .sort((a, b) => b.quantity - a.quantity || a.name.localeCompare(b.name))
+        };
+      });
+  }, [filteredBranchOrders]);
 
   // Datos consolidados para el Ticket de Producción de Panaderos
   const bakerProductionData = useMemo<BakerBaguetteTicketPayload>(() => {
@@ -2046,7 +2119,7 @@ export const BaguetteOrdersManager: React.FC<BaguetteOrdersManagerProps> = ({
           {/* Ticket Panaderos */}
           <div className="lg:col-span-5 space-y-2">
             <div className="flex items-center justify-between gap-2">
-              <h3 className="text-sm font-bold text-slate-900">Ticket para Panaderos</h3>
+              <h3 className="text-sm font-bold text-slate-900">Ticket para Panaderos (Por Horario)</h3>
               {activeHoursForBakerFilter.length > 1 && (
                 <select
                   value={bakerHourFilter}
@@ -2054,7 +2127,7 @@ export const BaguetteOrdersManager: React.FC<BaguetteOrdersManagerProps> = ({
                   className="px-2 py-1 rounded-lg border border-slate-200 text-xs font-semibold text-slate-700 bg-white outline-none cursor-pointer"
                   aria-label="Filtrar ticket panadero por horario"
                 >
-                  <option value="todos">Todo el día</option>
+                  <option value="todos">Todo el día (ticket largo)</option>
                   {activeHoursForBakerFilter.map(h => (
                     <option key={h} value={h}>
                       Solo {formatHourLabel12(h)}
@@ -2064,31 +2137,70 @@ export const BaguetteOrdersManager: React.FC<BaguetteOrdersManagerProps> = ({
               )}
             </div>
 
-            <div className="rounded-xl bg-[#FAF8F6] border border-slate-200 p-3 font-mono text-slate-900 space-y-2">
+            <div className="rounded-xl bg-[#FAF8F6] border border-slate-200 p-3 font-mono text-slate-900 space-y-2.5 max-h-[340px] overflow-y-auto">
               <div className="flex items-center justify-between text-[11px] pb-1.5 border-b border-dashed border-slate-300">
-                <span className="font-black">PRODUCCIÓN · {bakerProductionData.scopeLabel}</span>
+                <span className="font-black">HORNEADO · {bakerProductionData.scopeLabel}</span>
                 <span className="font-bold text-[#D95D39]">
-                  {bakerProductionData.totalPieces} pzs ({bakerProductionData.totalOrders} ped.)
+                  {bakerProductionData.totalPieces} bag. ({bakerProductionData.totalOrders} ped.)
                 </span>
               </div>
+
               {bakerProductionData.totalPieces === 0 ? (
                 <div className="py-2 text-center font-sans text-xs text-slate-500">
                   Sin baguettes programadas.
                 </div>
               ) : (
-                <div className="divide-y divide-dotted divide-slate-300">
-                  {bakerProductionData.flavorTotals.map(item => (
-                    <div
-                      key={item.flavor}
-                      className="py-1 flex items-baseline justify-between gap-2 text-xs"
-                    >
-                      <span className="font-sans font-semibold text-slate-800">{item.flavor}</span>
-                      <span className="font-black tabular-nums text-sm text-slate-950">
-                        {item.quantity} pzs
+                <>
+                  {/* Desglose por hora (igual que el ticket impreso) */}
+                  <div className="space-y-2">
+                    {bakerProductionData.slotBreakdown.map(slot => (
+                      <div
+                        key={slot.hour}
+                        className="rounded-lg border border-slate-300 bg-white overflow-hidden"
+                      >
+                        <div className="bg-slate-900 text-white px-2.5 py-1 flex items-center justify-between text-xs font-black">
+                          <span>{slot.hourLabel}</span>
+                          <span className="text-amber-300 tabular-nums">{slot.totalPieces} bag.</span>
+                        </div>
+                        <div className="px-2.5 py-1 divide-y divide-dotted divide-slate-200">
+                          {slot.flavors.map(fl => (
+                            <div
+                              key={`${slot.hour}_${fl.flavor}`}
+                              className="py-0.5 flex items-baseline justify-between gap-2 text-xs"
+                            >
+                              <span className="font-sans font-semibold text-slate-800">{fl.flavor}</span>
+                              <span className="font-black tabular-nums text-slate-950">{fl.quantity}</span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+
+                  {/* Gran total por sabor y total general al final */}
+                  <div className="pt-2 border-t-2 border-dashed border-slate-400 space-y-1">
+                    <div className="text-[10px] font-black uppercase tracking-wider text-slate-600">
+                      Gran Total por Sabor
+                    </div>
+                    <div className="divide-y divide-dotted divide-slate-300">
+                      {bakerProductionData.flavorTotals.map(item => (
+                        <div
+                          key={item.flavor}
+                          className="py-0.5 flex items-baseline justify-between gap-2 text-xs"
+                        >
+                          <span className="font-sans font-semibold text-slate-800">{item.flavor}</span>
+                          <span className="font-black tabular-nums text-slate-950">{item.quantity}</span>
+                        </div>
+                      ))}
+                    </div>
+                    <div className="mt-1.5 pt-1.5 border-t-2 border-slate-900 flex items-baseline justify-between text-sm font-black">
+                      <span>GRAN TOTAL:</span>
+                      <span className="text-[#D95D39] tabular-nums">
+                        {bakerProductionData.totalPieces} BAGUETTES
                       </span>
                     </div>
-                  ))}
-                </div>
+                  </div>
+                </>
               )}
             </div>
 
@@ -2101,7 +2213,7 @@ export const BaguetteOrdersManager: React.FC<BaguetteOrdersManagerProps> = ({
                 className="flex-1 h-9 px-3 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:bg-slate-200 disabled:text-slate-400 disabled:cursor-not-allowed text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
               >
                 <Printer className="w-3.5 h-3.5" />
-                <span>Imprimir Panaderos</span>
+                <span>Imprimir Ticket Panaderos</span>
               </button>
               <button
                 type="button"
@@ -2131,9 +2243,9 @@ export const BaguetteOrdersManager: React.FC<BaguetteOrdersManagerProps> = ({
       {/* ===================================================================== */}
       <section className="bg-white rounded-2xl border border-slate-200 overflow-hidden">
         <div className="px-3.5 py-2.5 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-baseline gap-2">
+          <div className="flex flex-wrap items-baseline gap-2">
             <h2 className="text-base font-black text-slate-900">
-              Pedidos de {getBranchDisplayName(selectedBranch)}
+              Pedidos de {getBranchDisplayName(selectedBranch)} por Horario
             </h2>
             <span className="text-xs text-slate-500 tabular-nums">
               {branchDateOrders.length} {branchDateOrders.length === 1 ? 'pedido' : 'pedidos'} ·{' '}
@@ -2193,7 +2305,7 @@ export const BaguetteOrdersManager: React.FC<BaguetteOrdersManagerProps> = ({
           </div>
         </div>
 
-        {filteredBranchOrders.length === 0 ? (
+        {filteredOrdersByHour.length === 0 ? (
           <div className="p-6 text-center space-y-1">
             <p className="text-sm font-semibold text-slate-700">
               {branchDateOrders.length === 0
@@ -2201,158 +2313,209 @@ export const BaguetteOrdersManager: React.FC<BaguetteOrdersManagerProps> = ({
                 : 'Ningún pedido coincide con los filtros seleccionados.'}
             </p>
             <p className="text-xs text-slate-500">
-              Registra el primer pedido arriba y se le asignará automáticamente el{' '}
-              <strong>Pedido #{formatBaguetteOrderNumber(nextOrderNumber)}</strong>.
+              Registra el primer pedido arriba y se acomodará automáticamente en su bloque de horario.
             </p>
           </div>
         ) : (
-          <div className="divide-y divide-slate-100">
-            {filteredBranchOrders.map(order => {
-              const orderNum = extractOrderNumber(order);
-              const paddedOrderNum = formatBaguetteOrderNumber(orderNum);
-              const totalPzs = getOrderTotalPieces(order);
-              const totalAmt = getOrderTotalAmount(order);
-              const isPaid = order.paymentStatus === 'pagado';
-              const paidMethodShort =
-                order.paidMethod === 'tarjeta' || order.paidMethod === 'mercadopago'
-                  ? 'Tarjeta'
-                  : order.paidMethod === 'transferencia'
-                    ? 'Transf.'
-                    : 'Efectivo';
+          <div className="divide-y-2 divide-slate-200">
+            {filteredOrdersByHour.map(hourGroup => (
+              <div key={hourGroup.hour} className="bg-white">
+                {/* Encabezado del bloque de horario para armar pedidos por hora */}
+                <div className="px-3.5 py-2 bg-[#FAF8F6] border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-900 text-amber-300 font-mono text-xs sm:text-sm font-black tabular-nums">
+                      <Clock className="w-3.5 h-3.5 text-amber-400" />
+                      <span>{hourGroup.hourLabel}</span>
+                    </span>
+                    <span className="text-xs font-black text-slate-900 tabular-nums">
+                      {hourGroup.orders.length}{' '}
+                      {hourGroup.orders.length === 1 ? 'pedido' : 'pedidos'} · {hourGroup.totalPieces}{' '}
+                      {hourGroup.totalPieces === 1 ? 'baguette' : 'baguettes'}
+                    </span>
+                    <span className="text-[11px] font-semibold text-slate-500 tabular-nums">
+                      {hourGroup.pendingCount > 0 && (
+                        <span className="text-slate-700">{hourGroup.pendingCount} pend.</span>
+                      )}
+                      {hourGroup.readyCount > 0 && (
+                        <span className="text-amber-700">
+                          {hourGroup.pendingCount > 0 ? ' · ' : ''}
+                          {hourGroup.readyCount} {hourGroup.readyCount === 1 ? 'listo' : 'listos'}
+                        </span>
+                      )}
+                      {hourGroup.deliveredCount > 0 && (
+                        <span className="text-emerald-700">
+                          {hourGroup.pendingCount > 0 || hourGroup.readyCount > 0 ? ' · ' : ''}
+                          {hourGroup.deliveredCount} entreg.
+                        </span>
+                      )}
+                    </span>
+                  </div>
 
-              const statusLabel =
-                order.deliveryStatus === 'entregado'
-                  ? 'Entregado'
-                  : order.deliveryStatus === 'en_camino'
-                    ? 'Listo'
-                    : 'Pendiente';
-              const statusColor =
-                order.deliveryStatus === 'entregado'
-                  ? 'bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100'
-                  : order.deliveryStatus === 'en_camino'
-                    ? 'bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-100'
-                    : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100';
-
-              return (
-                <div
-                  key={order.id}
-                  className="px-3.5 py-2 hover:bg-slate-50/70 transition-colors flex flex-col sm:flex-row sm:items-center justify-between gap-2"
-                >
-                  <div className="min-w-0">
-                    <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-xs sm:text-sm">
-                      <span className="font-mono tabular-nums font-black text-[#D95D39]">
-                        #{paddedOrderNum}
-                      </span>
-                      <span className="font-bold text-slate-900 truncate">{order.customerName}</span>
-                      <span className="font-mono tabular-nums text-xs font-bold text-slate-700 bg-slate-100 px-1.5 py-0.5 rounded">
-                        {formatHourLabel12(order.deliveryTime)}
-                      </span>
-                      <span className="text-xs text-slate-600 tabular-nums">
-                        {(order.items || [])
-                          .filter(it => (Number(it.quantity) || 0) > 0)
-                          .map((it, idx) => (
-                            <span key={`${order.id}_${it.name}_${idx}`}>
-                              {idx > 0 && <span className="mx-1 text-slate-300">·</span>}
-                              <strong className="text-slate-900">{it.quantity}</strong> {it.name}
-                            </span>
-                          ))}
-                      </span>
-                      <span className="font-mono font-black text-slate-900 tabular-nums">
-                        ({totalPzs} pzs · ${totalAmt.toFixed(0)})
-                      </span>
+                  {/* Resumen rápido de sabores de esta hora para el armado */}
+                  {hourGroup.flavors.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-slate-600 tabular-nums">
+                      {hourGroup.flavors.map((fl, idx) => (
+                        <span key={`${hourGroup.hour}_${fl.name}`}>
+                          {idx > 0 && <span className="mr-2 text-slate-300">·</span>}
+                          <strong className="font-mono font-black text-slate-900">{fl.quantity}</strong>{' '}
+                          {fl.name}
+                        </span>
+                      ))}
                     </div>
-                    {order.notes && (
-                      <p className="text-[11px] text-slate-500 italic mt-0.5">Nota: {order.notes}</p>
-                    )}
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                    {isPaid ? (
-                      <span className="px-2 py-1 rounded-lg bg-emerald-50 border border-emerald-300 text-emerald-800 text-[11px] font-black inline-flex items-center gap-1 whitespace-nowrap">
-                        <CheckCircle2 className="w-3 h-3" />
-                        <span>Pagado · {paidMethodShort}</span>
-                      </span>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => handleStartCheckoutExisting(order)}
-                        className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black inline-flex items-center gap-1 cursor-pointer whitespace-nowrap shadow-2xs"
-                        title={`Cobrar Pedido #${paddedOrderNum}`}
-                      >
-                        <Banknote className="w-3.5 h-3.5" />
-                        <span>Cobrar ${totalAmt.toFixed(0)}</span>
-                      </button>
-                    )}
-
-                    <button
-                      type="button"
-                      onClick={() => handleCycleStatus(order)}
-                      className={`px-2 py-1 rounded-lg border text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${statusColor}`}
-                      title="Cambiar estado (Pendiente → Listo → Entregado)"
-                    >
-                      {statusLabel}
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => printCustomerBaguetteTicket(order, settings)}
-                      className="px-2 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
-                      title={`Imprimir ticket cliente Pedido #${paddedOrderNum}`}
-                    >
-                      <Printer className="w-3 h-3" />
-                      <span>Ticket</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => handleWhatsAppCustomerTicket(order)}
-                      className="p-1.5 rounded-lg border border-slate-200 bg-white hover:bg-emerald-50 text-emerald-700 cursor-pointer"
-                      title={`Enviar WhatsApp a ${order.customerName}`}
-                    >
-                      <MessageCircle className="w-3.5 h-3.5" />
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => handleStartEdit(order)}
-                      className="p-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 cursor-pointer"
-                      title={`Editar Pedido #${paddedOrderNum}`}
-                    >
-                      <Edit3 className="w-3.5 h-3.5" />
-                    </button>
-
-                    {confirmDeleteId === order.id ? (
-                      <div className="flex items-center gap-1 bg-rose-50 border border-rose-200 rounded-lg px-2 py-0.5">
-                        <button
-                          type="button"
-                          onClick={() => handleConfirmDelete(order)}
-                          className="text-[11px] font-bold text-rose-700 hover:text-rose-900 cursor-pointer"
-                        >
-                          Eliminar
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setConfirmDeleteId(null)}
-                          className="text-slate-400 hover:text-slate-700 cursor-pointer"
-                          aria-label="Cancelar"
-                        >
-                          <X className="w-3 h-3" />
-                        </button>
-                      </div>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => setConfirmDeleteId(order.id)}
-                        className="p-1.5 rounded-lg border border-slate-200 bg-white hover:bg-rose-50 text-slate-500 hover:text-rose-700 cursor-pointer"
-                        title={`Eliminar Pedido #${paddedOrderNum}`}
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    )}
-                  </div>
+                  )}
                 </div>
-              );
-            })}
+
+                {/* Pedidos de este horario */}
+                <div className="divide-y divide-slate-100">
+                  {hourGroup.orders.map(order => {
+                    const orderNum = extractOrderNumber(order);
+                    const paddedOrderNum = formatBaguetteOrderNumber(orderNum);
+                    const totalPzs = getOrderTotalPieces(order);
+                    const totalAmt = getOrderTotalAmount(order);
+                    const isPaid = order.paymentStatus === 'pagado';
+                    const paidMethodShort =
+                      order.paidMethod === 'tarjeta' || order.paidMethod === 'mercadopago'
+                        ? 'Tarjeta'
+                        : order.paidMethod === 'transferencia'
+                          ? 'Transf.'
+                          : 'Efectivo';
+
+                    const statusLabel =
+                      order.deliveryStatus === 'entregado'
+                        ? 'Entregado'
+                        : order.deliveryStatus === 'en_camino'
+                          ? 'Listo'
+                          : 'Pendiente';
+                    const statusColor =
+                      order.deliveryStatus === 'entregado'
+                        ? 'bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100'
+                        : order.deliveryStatus === 'en_camino'
+                          ? 'bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-100'
+                          : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100';
+
+                    return (
+                      <div
+                        key={order.id}
+                        className="px-3.5 py-2 hover:bg-slate-50/70 transition-colors flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                      >
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-xs sm:text-sm">
+                            <span className="font-mono tabular-nums text-xs font-black text-slate-900 bg-amber-100/80 border border-amber-200 px-1.5 py-0.5 rounded">
+                              {formatHourLabel12(order.deliveryTime)}
+                            </span>
+                            <span className="font-bold text-slate-900 truncate">{order.customerName}</span>
+                            <span className="font-mono tabular-nums text-xs font-bold text-[#D95D39]">
+                              #{paddedOrderNum}
+                            </span>
+                            <span className="text-xs text-slate-600 tabular-nums">
+                              {(order.items || [])
+                                .filter(it => (Number(it.quantity) || 0) > 0)
+                                .map((it, idx) => (
+                                  <span key={`${order.id}_${it.name}_${idx}`}>
+                                    {idx > 0 && <span className="mx-1 text-slate-300">·</span>}
+                                    <strong className="text-slate-900">{it.quantity}</strong> {it.name}
+                                  </span>
+                                ))}
+                            </span>
+                            <span className="font-mono font-black text-slate-900 tabular-nums">
+                              ({totalPzs} pzs · ${totalAmt.toFixed(0)})
+                            </span>
+                          </div>
+                          {order.notes && (
+                            <p className="text-[11px] text-slate-500 italic mt-0.5">Nota: {order.notes}</p>
+                          )}
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                          {isPaid ? (
+                            <span className="px-2 py-1 rounded-lg bg-emerald-50 border border-emerald-300 text-emerald-800 text-[11px] font-black inline-flex items-center gap-1 whitespace-nowrap">
+                              <CheckCircle2 className="w-3 h-3" />
+                              <span>Pagado · {paidMethodShort}</span>
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => handleStartCheckoutExisting(order)}
+                              className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black inline-flex items-center gap-1 cursor-pointer whitespace-nowrap shadow-2xs"
+                              title={`Cobrar Pedido #${paddedOrderNum}`}
+                            >
+                              <Banknote className="w-3.5 h-3.5" />
+                              <span>Cobrar ${totalAmt.toFixed(0)}</span>
+                            </button>
+                          )}
+
+                          <button
+                            type="button"
+                            onClick={() => handleCycleStatus(order)}
+                            className={`px-2 py-1 rounded-lg border text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${statusColor}`}
+                            title="Cambiar estado (Pendiente → Listo → Entregado)"
+                          >
+                            {statusLabel}
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => printCustomerBaguetteTicket(order, settings)}
+                            className="px-2 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                            title={`Imprimir ticket cliente Pedido #${paddedOrderNum}`}
+                          >
+                            <Printer className="w-3 h-3" />
+                            <span>Ticket</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => handleWhatsAppCustomerTicket(order)}
+                            className="p-1.5 rounded-lg border border-slate-200 bg-white hover:bg-emerald-50 text-emerald-700 cursor-pointer"
+                            title={`Enviar WhatsApp a ${order.customerName}`}
+                          >
+                            <MessageCircle className="w-3.5 h-3.5" />
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => handleStartEdit(order)}
+                            className="p-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 cursor-pointer"
+                            title={`Editar Pedido #${paddedOrderNum}`}
+                          >
+                            <Edit3 className="w-3.5 h-3.5" />
+                          </button>
+
+                          {confirmDeleteId === order.id ? (
+                            <div className="flex items-center gap-1 bg-rose-50 border border-rose-200 rounded-lg px-2 py-0.5">
+                              <button
+                                type="button"
+                                onClick={() => handleConfirmDelete(order)}
+                                className="text-[11px] font-bold text-rose-700 hover:text-rose-900 cursor-pointer"
+                              >
+                                Eliminar
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteId(null)}
+                                className="text-slate-400 hover:text-slate-700 cursor-pointer"
+                                aria-label="Cancelar"
+                              >
+                                <X className="w-3 h-3" />
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteId(order.id)}
+                              className="p-1.5 rounded-lg border border-slate-200 bg-white hover:bg-rose-50 text-slate-500 hover:text-rose-700 cursor-pointer"
+                              title={`Eliminar Pedido #${paddedOrderNum}`}
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            ))}
           </div>
         )}
       </section>

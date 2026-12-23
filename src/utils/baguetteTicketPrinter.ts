@@ -119,8 +119,9 @@ function printHtmlViaHiddenIframe(iframeId: string, htmlContent: string): boolea
 }
 
 /**
- * Imprime el ticket consolidado de producción de baguettes para los panaderos
- * (totales acumulados por sabor + desglose por horario de horneado).
+ * Imprime el ticket largo de producción por horario para los panaderos:
+ * Por cada hora (8:00 AM, 9:00 AM, ...) muestra el total de baguettes de esa hora
+ * y cada sabor en su propia línea, cerrando al final con el Gran Total por sabor y Gran Total del día.
  */
 export function printBakerBaguetteTicket(
   payload: BakerBaguetteTicketPayload,
@@ -136,7 +137,39 @@ export function printBakerBaguetteTicket(
     hour12: true
   });
 
-  const flavorsHtml = payload.flavorTotals
+  const slotsHtml = payload.slotBreakdown
+    .map(slot => {
+      const slotFlavorRows = slot.flavors
+        .map(
+          f => `
+          <div class="flavor-row">
+            <span class="flavor-name">${escapeHtml(f.flavor)}</span>
+            <span class="flavor-qty">${f.quantity}</span>
+          </div>`
+        )
+        .join('');
+      const branchLine =
+        slot.refugioPieces > 0 && slot.zakiaPieces > 0
+          ? `<div class="slot-sub">Refugio: ${slot.refugioPieces} pzs | Zakia: ${slot.zakiaPieces} pzs</div>`
+          : '';
+      return `
+        <div class="slot-block">
+          <div class="slot-banner">
+            <span class="slot-hour">${escapeHtml(slot.hourLabel)}</span>
+            <span class="slot-total">${slot.totalPieces} BAG.</span>
+          </div>
+          <div class="slot-meta">${slot.ordersCount} ${slot.ordersCount === 1 ? 'pedido' : 'pedidos'}${
+            branchLine ? '' : ''
+          }</div>
+          ${branchLine}
+          <div class="slot-flavors-list">
+            ${slotFlavorRows}
+          </div>
+        </div>`;
+    })
+    .join('');
+
+  const grandTotalFlavorsHtml = payload.flavorTotals
     .map(
       f => `
       <div class="flavor-row">
@@ -144,27 +177,6 @@ export function printBakerBaguetteTicket(
         <span class="flavor-qty">${f.quantity}</span>
       </div>`
     )
-    .join('');
-
-  const slotsHtml = payload.slotBreakdown
-    .map(slot => {
-      const slotFlavors = slot.flavors
-        .map(f => `${f.quantity} ${escapeHtml(f.flavor)}`)
-        .join(' · ');
-      const branchLine =
-        slot.refugioPieces > 0 && slot.zakiaPieces > 0
-          ? `<div class="slot-sub">Refugio: ${slot.refugioPieces} | Zakia: ${slot.zakiaPieces}</div>`
-          : '';
-      return `
-        <div class="slot-block">
-          <div class="slot-head">
-            <span>${escapeHtml(slot.hourLabel)} (${slot.ordersCount} ped.)</span>
-            <span>${slot.totalPieces} pzs</span>
-          </div>
-          <div class="slot-flavors">${slotFlavors}</div>
-          ${branchLine}
-        </div>`;
-    })
     .join('');
 
   const html = `<!DOCTYPE html>
@@ -178,7 +190,7 @@ export function printBakerBaguetteTicket(
     body {
       width: ${bodyWidth};
       margin: 0 auto;
-      padding: 6px 4px 14px;
+      padding: 6px 4px 18px;
       font-family: 'Courier New', Courier, monospace;
       color: #000;
       font-size: ${baseFontSize};
@@ -186,86 +198,113 @@ export function printBakerBaguetteTicket(
     }
     .center { text-align: center; }
     .bold { font-weight: 900; }
-    .divider { border-bottom: 2px dashed #000; margin: 6px 0; }
-    .thin-divider { border-bottom: 1px dashed #000; margin: 5px 0; }
-    .title { font-size: ${is58mm ? '13px' : '15px'}; font-weight: 900; letter-spacing: 0.4px; }
+    .divider { border-bottom: 2px dashed #000; margin: 7px 0; }
+    .title { font-size: ${is58mm ? '14px' : '16px'}; font-weight: 900; letter-spacing: 0.4px; }
     .meta { font-size: 10.5px; margin-top: 2px; }
     .section-title {
-      font-size: 11px;
+      font-size: ${is58mm ? '11.5px' : '12.5px'};
       font-weight: 900;
       text-transform: uppercase;
       background: #000;
       color: #fff;
-      padding: 3px 5px;
+      padding: 4px 6px;
       text-align: center;
-      margin: 6px 0 5px;
+      margin: 8px 0 6px;
+      letter-spacing: 0.4px;
+    }
+    .slot-block {
+      margin-bottom: 10px;
+      padding-bottom: 6px;
+      border-bottom: 2px dashed #000;
+    }
+    .slot-banner {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      border: 2px solid #000;
+      padding: 4px 6px;
+      background: #000;
+      color: #fff;
+    }
+    .slot-hour {
+      font-size: ${is58mm ? '13.5px' : '15px'};
+      font-weight: 900;
+      letter-spacing: 0.3px;
+    }
+    .slot-total {
+      font-size: ${is58mm ? '13.5px' : '15px'};
+      font-weight: 900;
+      white-space: nowrap;
+    }
+    .slot-meta {
+      font-size: 10px;
+      font-weight: 700;
+      margin: 3px 0 2px;
+      text-align: right;
+    }
+    .slot-sub {
+      font-size: 10px;
+      font-weight: 900;
+      margin-bottom: 3px;
+      text-align: center;
+    }
+    .slot-flavors-list {
+      margin-top: 2px;
     }
     .flavor-row {
       display: flex;
       justify-content: space-between;
       align-items: baseline;
-      padding: 3px 0;
-      border-bottom: 1px dotted #666;
+      padding: 3.5px 2px;
+      border-bottom: 1px dotted #555;
       font-size: ${is58mm ? '12px' : '13px'};
     }
     .flavor-name { font-weight: 700; padding-right: 6px; }
-    .flavor-qty { font-weight: 900; font-size: ${is58mm ? '14px' : '15px'}; white-space: nowrap; }
-    .grand-total {
-      display: flex;
-      justify-content: space-between;
-      align-items: baseline;
-      font-size: ${is58mm ? '14px' : '16px'};
+    .flavor-qty { font-weight: 900; font-size: ${is58mm ? '14px' : '15.5px'}; white-space: nowrap; }
+    .grand-box {
+      border: 2.5px solid #000;
+      padding: 6px 6px;
+      margin-top: 8px;
+      text-align: center;
+    }
+    .grand-label {
+      font-size: ${is58mm ? '11.5px' : '12.5px'};
       font-weight: 900;
-      padding: 5px 0 2px;
+      letter-spacing: 0.5px;
     }
-    .slot-block {
-      padding: 4px 0;
-      border-bottom: 1px dashed #666;
-    }
-    .slot-head {
-      display: flex;
-      justify-content: space-between;
+    .grand-number {
+      font-size: ${is58mm ? '20px' : '23px'};
       font-weight: 900;
-      font-size: 11.5px;
-    }
-    .slot-flavors {
-      font-size: 10.5px;
       margin-top: 2px;
     }
-    .slot-sub {
-      font-size: 10px;
+    .grand-sub {
+      font-size: 10.5px;
       font-weight: 700;
-      margin-top: 1px;
+      margin-top: 2px;
     }
   </style>
 </head>
 <body>
   <div class="center">
     <div class="bold" style="font-size: 13px;">${escapeHtml(settings.bakeryName || 'Panadería Santa Fé')}</div>
-    <div class="title" style="margin-top: 3px;">PRODUCCIÓN BAGUETTES</div>
-    <div class="meta bold">CENTRO: ${escapeHtml(payload.scopeLabel)}</div>
-    <div class="meta">FECHA: ${escapeHtml(payload.dateFormatted)}</div>
-    ${payload.hourFilterLabel ? `<div class="meta bold">HORARIO: ${escapeHtml(payload.hourFilterLabel)}</div>` : ''}
-    <div class="meta">Impreso: ${escapeHtml(nowStr)} · ${payload.totalOrders} pedidos</div>
+    <div class="title" style="margin-top: 3px;">HORNEADO BAGUETTES</div>
+    <div class="meta bold">SUCURSAL: ${escapeHtml(payload.scopeLabel)}</div>
+    <div class="meta bold">FECHA: ${escapeHtml(payload.dateFormatted)}</div>
+    ${payload.hourFilterLabel ? `<div class="meta bold">SOLO HORARIO: ${escapeHtml(payload.hourFilterLabel)}</div>` : ''}
+    <div class="meta">Impreso: ${escapeHtml(nowStr)}</div>
   </div>
 
-  <div class="section-title">TOTAL A PRODUCIR POR SABOR</div>
-  ${flavorsHtml || '<div class="center">Sin baguettes programadas</div>'}
+  <div class="section-title">PRODUCCIÓN POR HORARIO</div>
+  ${slotsHtml || '<div class="center" style="padding: 8px 0;">Sin baguettes programadas</div>'}
 
-  <div class="divider"></div>
-  <div class="grand-total">
-    <span>TOTAL BAGUETTES:</span>
-    <span>${payload.totalPieces} pzs</span>
+  <div class="section-title">GRAN TOTAL POR SABOR</div>
+  ${grandTotalFlavorsHtml || '<div class="center">Sin baguettes programadas</div>'}
+
+  <div class="grand-box">
+    <div class="grand-label">GRAN TOTAL DEL DÍA</div>
+    <div class="grand-number">${payload.totalPieces} BAGUETTES</div>
+    <div class="grand-sub">${payload.totalOrders} ${payload.totalOrders === 1 ? 'pedido' : 'pedidos'} · ${escapeHtml(payload.scopeLabel)}</div>
   </div>
-
-  ${
-    payload.slotBreakdown.length > 0
-      ? `
-    <div class="section-title">DESGLOSE POR HORARIO</div>
-    ${slotsHtml}
-  `
-      : ''
-  }
 
   <div class="divider"></div>
   <div class="center" style="font-size: 10px;">
@@ -429,28 +468,36 @@ export function printCustomerBaguetteTicket(
 }
 
 /**
- * Construye texto limpio para enviar el resumen de producción a panaderos por WhatsApp o portapapeles.
+ * Construye texto limpio para enviar el resumen de producción por horario a panaderos por WhatsApp o portapapeles.
  */
 export function buildBakerBaguetteText(payload: BakerBaguetteTicketPayload): string {
   const lines: string[] = [
-    `*PRODUCCIÓN DE BAGUETTES - PANADERÍA SANTA FÉ*`,
-    `Centro: ${payload.scopeLabel}`,
+    `*HORNEADO DE BAGUETTES - PANADERÍA SANTA FÉ*`,
+    `Sucursal: ${payload.scopeLabel}`,
     `Fecha: ${payload.dateFormatted}`,
-    payload.hourFilterLabel ? `Horario: ${payload.hourFilterLabel}` : '',
-    `Pedidos: ${payload.totalOrders} | Total: ${payload.totalPieces} baguettes`,
-    `--------------------------------`,
-    `*TOTAL POR SABOR:*`,
-    ...payload.flavorTotals.map(f => `• ${f.flavor}: ${f.quantity} pzs`),
+    payload.hourFilterLabel ? `Solo horario: ${payload.hourFilterLabel}` : '',
+    `================================`
   ].filter(Boolean);
 
   if (payload.slotBreakdown.length > 0) {
-    lines.push(`--------------------------------`);
-    lines.push(`*POR HORARIO DE ENTREGA:*`);
     payload.slotBreakdown.forEach(slot => {
-      const fStr = slot.flavors.map(f => `${f.quantity} ${f.flavor}`).join(', ');
-      lines.push(`• ${slot.hourLabel} (${slot.totalPieces} pzs): ${fStr}`);
+      lines.push(`*${slot.hourLabel} — ${slot.totalPieces} BAGUETTES* (${slot.ordersCount} ${slot.ordersCount === 1 ? 'pedido' : 'pedidos'})`);
+      if (slot.refugioPieces > 0 && slot.zakiaPieces > 0) {
+        lines.push(`  (Refugio: ${slot.refugioPieces} | Zakia: ${slot.zakiaPieces})`);
+      }
+      slot.flavors.forEach(f => {
+        lines.push(`  • ${f.flavor}: *${f.quantity}*`);
+      });
+      lines.push(`--------------------------------`);
     });
   }
+
+  lines.push(`*GRAN TOTAL POR SABOR:*`);
+  payload.flavorTotals.forEach(f => {
+    lines.push(`• ${f.flavor}: *${f.quantity} pzs*`);
+  });
+  lines.push(`================================`);
+  lines.push(`*GRAN TOTAL DEL DÍA: ${payload.totalPieces} BAGUETTES* (${payload.totalOrders} ${payload.totalOrders === 1 ? 'pedido' : 'pedidos'})`);
 
   return lines.join('\n');
 }

@@ -556,13 +556,13 @@ export const PosCounter: React.FC<PosCounterProps> = ({
       description: 'Paletas de Hielo $40, $45, $50'
     },
     {
-      id: 'p_domo_25',
-      name: 'Charola / Domo $25',
-      title: 'CHAROLA 25',
-      price: 25,
-      emoji: '🍱',
-      tag: 'Charola',
-      description: 'Charola Domo'
+      id: 'p_baguette_50',
+      name: 'Baguette $50',
+      title: 'BAGUETTE 50',
+      price: 50,
+      emoji: '🥖',
+      tag: 'Especial',
+      description: 'Baguette Venta Especial $50'
     },
     {
       id: 'p_pastel_65',
@@ -2404,22 +2404,22 @@ export const PosCounter: React.FC<PosCounterProps> = ({
                 <ChevronDown className="w-3.5 h-3.5 text-amber-800 shrink-0 ml-1 group-hover:translate-y-0.5 transition-transform" />
               </button>
 
-              {/* 9. CHAROLA / DOMO $25 */}
+              {/* 9. BAGUETTE $50 (Venta Especial — El Refugio y Zakia) */}
               <button
-                id="companion-btn-domo-25"
+                id="companion-btn-baguette-50"
                 type="button"
-                onClick={() => handleAddPrice(25, 'Charola / Domo $25', 'p_domo_25')}
-                className="touch-pos-btn select-none group relative bg-gradient-to-b from-slate-50 to-amber-100 hover:from-amber-100 active:from-amber-200 border-2 border-amber-300 hover:border-amber-500 rounded-xl px-2 py-1.5 flex items-center justify-between transition-all duration-75 active:scale-95 shadow-2xs h-[46px] sm:h-[48px] flex-1 min-w-[105px] sm:min-w-[115px] cursor-pointer"
-                title="Charola / Domo para empaque $25"
+                onClick={() => handleAddPrice(50, 'Baguette $50', 'p_baguette_50')}
+                className="touch-pos-btn select-none group relative bg-gradient-to-b from-orange-50 via-amber-100 to-orange-200 hover:from-orange-100 active:from-orange-200 border-2 border-[#D95D39] hover:border-[#B54322] rounded-xl px-2 py-1.5 flex items-center justify-between transition-all duration-75 active:scale-95 shadow-xs h-[46px] sm:h-[48px] flex-1 min-w-[110px] sm:min-w-[120px] cursor-pointer"
+                title="Venta especial: Baguette $50"
               >
                 <div className="flex items-center gap-1.5 min-w-0">
-                  <span className="text-base shrink-0">🍱</span>
+                  <span className="text-base shrink-0">🥖</span>
                   <div className="text-left leading-tight">
-                    <div className="text-[11px] sm:text-xs font-black text-amber-950 whitespace-nowrap">DOMO</div>
-                    <div className="text-[8.5px] sm:text-[9px] font-bold text-amber-800 leading-none mt-0.5 whitespace-nowrap">$25</div>
+                    <div className="text-[11px] sm:text-xs font-black text-[#7C2D12] whitespace-nowrap">BAGUETTE</div>
+                    <div className="text-[8.5px] sm:text-[9px] font-black text-[#C2410C] leading-none mt-0.5 whitespace-nowrap">$50</div>
                   </div>
                 </div>
-                <span className="bg-white text-slate-800 px-1 py-0.5 rounded text-[7.5px] border border-amber-300 font-bold font-mono shrink-0 ml-1">
+                <span className="bg-white text-[#9A3412] px-1 py-0.5 rounded text-[7.5px] border border-[#D95D39]/50 font-bold font-mono shrink-0 ml-1">
                   +{selectedMultiplier}
                 </span>
               </button>

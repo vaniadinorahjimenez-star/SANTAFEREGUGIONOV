@@ -1223,6 +1223,31 @@ function mercadoPagoDevPlugin(): Plugin {
   };
 }
 
+function fixPwaDevHmrPlugin(): Plugin {
+  return {
+    name: 'fix-pwa-dev-hmr',
+    apply: 'serve',
+    transformIndexHtml: {
+      order: 'post',
+      handler(html) {
+        return html.replace(
+          /<script id="vite-plugin-pwa:register-dev-sw"[^>]*>[\s\S]*?<\/script>\s*/g,
+          ''
+        );
+      },
+    },
+    transform(code, id) {
+      if (id.includes('pwa-entry-point-loaded')) {
+        return code.replace(
+          /import\.meta\.hot\.send\(([^)]+)\);?/g,
+          "if (import.meta.hot) { import.meta.hot.on('vite:ws:connect', () => { try { import.meta.hot?.send($1); } catch {} }); }"
+        );
+      }
+      return null;
+    },
+  };
+}
+
 export default defineConfig(() => {
   return {
     plugins: [
@@ -1230,6 +1255,7 @@ export default defineConfig(() => {
       tailwindcss(),
       VitePWA({
         registerType: 'autoUpdate',
+        injectRegister: null,
         includeAssets: [
           'icon.svg',
           'apple-touch-icon.png',
@@ -1312,6 +1338,7 @@ export default defineConfig(() => {
           type: 'module',
         },
       }),
+      fixPwaDevHmrPlugin(),
       mercadoPagoDevPlugin(),
     ],
     resolve: {

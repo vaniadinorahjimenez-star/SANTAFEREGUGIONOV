@@ -12,6 +12,8 @@ import {
   Minimize2,
   RectangleVertical,
   RectangleHorizontal,
+  CheckCircle2,
+  Receipt,
 } from 'lucide-react';
 import { BranchId, SaleTicket, TicketItem } from '../../types';
 import {
@@ -35,9 +37,19 @@ export interface SelfCheckoutProduct {
   emoji: string;
   cardTheme: string;
   iconBg: string;
+  featuredBadge?: string;
 }
 
 export const SELF_CHECKOUT_PRODUCTS: SelfCheckoutProduct[] = [
+  {
+    id: 'sc_baguette_50',
+    name: 'Baguette $50',
+    price: 50,
+    emoji: '🥖',
+    cardTheme: 'bg-gradient-to-br from-orange-100 via-amber-100 to-orange-200 border-[#D95D39] hover:border-[#B54322] shadow-sm',
+    iconBg: 'bg-[#D95D39] border-[#B54322]',
+    featuredBadge: 'ESPECIAL',
+  },
   {
     id: 'sc_bolillo',
     name: 'Bolillo',
@@ -53,14 +65,6 @@ export const SELF_CHECKOUT_PRODUCTS: SelfCheckoutProduct[] = [
     emoji: '🥖',
     cardTheme: 'bg-gradient-to-br from-orange-50 to-orange-100/90 border-orange-400 hover:border-orange-500',
     iconBg: 'bg-orange-200/80 border-orange-300',
-  },
-  {
-    id: 'sc_baguette_50',
-    name: 'Baguette 50 cm',
-    price: 50,
-    emoji: '🥖',
-    cardTheme: 'bg-gradient-to-br from-red-50 to-orange-100/90 border-red-300 hover:border-red-500',
-    iconBg: 'bg-red-200/75 border-red-300',
   },
   {
     id: 'sc_rosca_mini',
@@ -140,6 +144,8 @@ export const SelfCheckoutKiosk: React.FC<SelfCheckoutKioskProps> = ({
     totalPieces: number;
     folio: string;
   }>({ amount: 0, totalPieces: 0, folio: '' });
+  const [recentLocalTickets, setRecentLocalTickets] = useState<SaleTicket[]>([]);
+  const [showRecentModal, setShowRecentModal] = useState<boolean>(false);
   const [isInstallModalOpen, setIsInstallModalOpen] = useState<boolean>(false);
   const [orientationMode, setOrientationMode] = useState<AutocobroOrientationMode>(() => {
     if (typeof window === 'undefined') return 'auto';
@@ -229,6 +235,29 @@ export const SelfCheckoutKiosk: React.FC<SelfCheckoutKioskProps> = ({
     () => tickets.filter((t) => (t.branch || 'refugio') === branch),
     [tickets, branch]
   );
+
+  // Últimos cobros realizados hoy en Caja Rápida (Autocobro) para que el cliente verifique su pago al instante
+  const recentAutocobroPayments = useMemo(() => {
+    const todayStr = getTodayString();
+    const byId = new Map<string, SaleTicket>();
+    for (const t of branchTickets) {
+      if (!t || !t.id) continue;
+      if (t.cashier !== 'Autocobro') continue;
+      const tDate = t.date || (t.timestamp ? t.timestamp.slice(0, 10) : '');
+      if (tDate !== todayStr) continue;
+      byId.set(t.id, t);
+    }
+    for (const t of recentLocalTickets) {
+      if (!t || !t.id) continue;
+      if ((t.branch || 'refugio') !== branch) continue;
+      const tDate = t.date || (t.timestamp ? t.timestamp.slice(0, 10) : '');
+      if (tDate !== todayStr) continue;
+      byId.set(t.id, t);
+    }
+    return Array.from(byId.values())
+      .sort((a, b) => (b.timestamp || '').localeCompare(a.timestamp || ''))
+      .slice(0, 8);
+  }, [branchTickets, recentLocalTickets, branch]);
 
   const qtyByProductId = useMemo(() => {
     const map: Record<string, number> = {};
@@ -410,6 +439,7 @@ export const SelfCheckoutKiosk: React.FC<SelfCheckoutKioskProps> = ({
     };
 
     onSaveTicket(newTicket);
+    setRecentLocalTickets((prev) => [newTicket, ...prev.filter((t) => t.id !== newTicket.id)].slice(0, 10));
   };
 
   const handleClosePaymentModal = () => {
@@ -666,6 +696,11 @@ export const SelfCheckoutKiosk: React.FC<SelfCheckoutKioskProps> = ({
                       : product.cardTheme
                   }`}
                 >
+                  {product.featuredBadge && (
+                    <span className="absolute top-1 right-1.5 px-1.5 py-0.5 rounded-md bg-[#D95D39] text-white text-[9px] sm:text-[10px] font-black tracking-wide leading-none shadow-2xs">
+                      {product.featuredBadge}
+                    </span>
+                  )}
                   {/* Fila superior centrada: Ícono compacto + Nombre grande sin salirse del recuadro */}
                   <div className="w-full max-w-full min-w-0 flex items-center justify-center gap-1.5 px-0.5">
                     <span
@@ -727,43 +762,120 @@ export const SelfCheckoutKiosk: React.FC<SelfCheckoutKioskProps> = ({
             isHorizontal ? 'col-span-4 h-full' : 'flex-1 min-h-[175px]'
           }`}
         >
-          {/* Header compacto del pedido */}
-          <div className="shrink-0 px-3.5 py-2 bg-gradient-to-r from-amber-50 to-orange-50/70 border-b border-amber-200 flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <span className="w-7 h-7 rounded-lg bg-[#D95D39] text-white flex items-center justify-center">
+          {/* Header compacto del pedido + acceso a Últimos cobros */}
+          <div className="shrink-0 px-3 py-2 bg-gradient-to-r from-amber-50 to-orange-50/70 border-b border-amber-200 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="w-7 h-7 rounded-lg bg-[#D95D39] text-white flex items-center justify-center shrink-0">
                 <ShoppingBag className="w-4 h-4" />
               </span>
-              <h2 className="text-base sm:text-lg font-black text-black">Tu pedido</h2>
-              <span className="px-2 py-0.5 rounded-lg bg-white border border-amber-300 text-base sm:text-lg font-black tabular-nums text-black">
+              <h2 className="text-base sm:text-lg font-black text-black truncate">Tu pedido</h2>
+              <span className="px-2 py-0.5 rounded-lg bg-white border border-amber-300 text-sm sm:text-base font-black tabular-nums text-black shrink-0">
                 {totalPieces} {totalPieces === 1 ? 'pz' : 'pzs'}
               </span>
             </div>
 
-            {cart.length > 0 && (
+            <div className="flex items-center gap-1.5 shrink-0">
               <button
                 type="button"
-                onClick={handleClearCart}
-                className="h-8 px-2.5 rounded-lg bg-white border border-rose-200 text-xs font-black text-rose-700 hover:bg-rose-50 inline-flex items-center gap-1 transition-colors cursor-pointer"
+                onClick={() => {
+                  playBeep(740, 'sine', 0.03);
+                  setShowRecentModal(true);
+                }}
+                className="h-8 px-2.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 border border-emerald-400 text-xs font-black text-emerald-900 inline-flex items-center gap-1 transition-colors cursor-pointer"
+                title="Ver últimos cobros confirmados de hoy"
               >
-                <Trash2 className="w-3.5 h-3.5" />
-                Limpiar
+                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                <span>Cobros ({recentAutocobroPayments.length})</span>
               </button>
-            )}
+
+              {cart.length > 0 && (
+                <button
+                  type="button"
+                  onClick={handleClearCart}
+                  className="h-8 px-2.5 rounded-lg bg-white border border-rose-200 text-xs font-black text-rose-700 hover:bg-rose-50 inline-flex items-center gap-1 transition-colors cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">Limpiar</span>
+                </button>
+              )}
+            </div>
           </div>
 
-          {/* Lista compacta de piezas elegidas */}
+          {/* Lista compacta de piezas elegidas o Últimos cobros confirmados cuando el carrito está vacío */}
           <div className="flex-1 min-h-0 overflow-y-auto px-2.5 py-1.5">
             {cart.length === 0 ? (
-              <div
-                className={`h-full py-2 flex items-center justify-center text-center px-3 ${
-                  isHorizontal ? 'flex-col gap-2' : 'flex-row gap-3'
-                }`}
-              >
-                <SmilingBolillito size="sm" />
-                <p className="text-base sm:text-lg font-black text-black">
-                  ¡Toca tu pan favorito para empezar!
-                </p>
-              </div>
+              recentAutocobroPayments.length === 0 ? (
+                <div
+                  className={`h-full py-2 flex items-center justify-center text-center px-3 ${
+                    isHorizontal ? 'flex-col gap-2' : 'flex-row gap-3'
+                  }`}
+                >
+                  <SmilingBolillito size="sm" />
+                  <p className="text-base sm:text-lg font-black text-black">
+                    ¡Toca tu pan favorito para empezar!
+                  </p>
+                </div>
+              ) : (
+                <div className="space-y-1.5 py-0.5">
+                  <div className="flex items-center justify-between px-1">
+                    <div className="flex items-center gap-1.5">
+                      <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                      <span className="text-xs font-black uppercase tracking-tight text-emerald-950">
+                        Últimos cobros realizados
+                      </span>
+                    </div>
+                    <span className="text-[11px] font-bold text-slate-600">
+                      Toca tu pan para comprar
+                    </span>
+                  </div>
+
+                  <ul className="space-y-1.5">
+                    {recentAutocobroPayments.slice(0, 3).map((t, idx) => {
+                      const itemsSummary = (t.items || [])
+                        .map((it) => `${it.quantity}× ${it.name}`)
+                        .join(', ');
+                      const timeShort = (t.time || '').slice(0, 5);
+                      return (
+                        <li
+                          key={t.id}
+                          className={`px-2.5 py-1.5 rounded-xl border flex items-center justify-between gap-2 ${
+                            idx === 0
+                              ? 'bg-emerald-50 border-emerald-400 shadow-2xs'
+                              : 'bg-[#FAF8F5] border-slate-200'
+                          }`}
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-emerald-600 text-white text-[10px] font-black leading-none">
+                                PAGADO ✓
+                              </span>
+                              <span className="text-xs font-black text-black tabular-nums">
+                                {timeShort || 'Hoy'}
+                              </span>
+                              <span className="text-[11px] font-bold text-slate-600 tabular-nums">
+                                · {t.folio}
+                              </span>
+                              {t.cardLast4 && (
+                                <span className="text-[10px] font-bold text-slate-600 tabular-nums">
+                                  ····{t.cardLast4}
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-xs font-bold text-slate-700 truncate mt-0.5">
+                              {itemsSummary || 'Compra en Autocobro'}
+                            </p>
+                          </div>
+                          <div className="text-right shrink-0">
+                            <div className="text-base sm:text-lg font-black tabular-nums text-emerald-800 leading-none">
+                              ${(Number(t.total) || 0).toFixed(2)}
+                            </div>
+                          </div>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
+              )
             ) : (
               <ul
                 className={`grid gap-1.5 ${
@@ -957,6 +1069,107 @@ export const SelfCheckoutKiosk: React.FC<SelfCheckoutKioskProps> = ({
           </div>
         </div>
       )}
+      {/* Modal de Últimos Cobros confirmados de Autocobro */}
+      {showRecentModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/55 backdrop-blur-xs p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Últimos cobros de Autocobro"
+        >
+          <div className="w-full max-w-md rounded-2xl bg-white border-2 border-emerald-400 shadow-2xl overflow-hidden flex flex-col max-h-[82dvh]">
+            <div className="px-4 py-3 bg-gradient-to-r from-emerald-50 to-teal-50 border-b border-emerald-200 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <Receipt className="w-5 h-5 text-emerald-700 shrink-0" />
+                <div className="min-w-0">
+                  <h3 className="text-base font-black text-black leading-tight truncate">
+                    Últimos cobros realizados hoy
+                  </h3>
+                  <p className="text-xs font-bold text-emerald-800">
+                    Verifica aquí si tu pago con tarjeta fue aprobado
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowRecentModal(false)}
+                className="w-9 h-9 rounded-xl flex items-center justify-center text-black hover:bg-emerald-200/60 cursor-pointer shrink-0"
+                aria-label="Cerrar"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-3 space-y-2">
+              {recentAutocobroPayments.length === 0 ? (
+                <div className="py-8 text-center space-y-1.5">
+                  <p className="text-sm font-black text-slate-800">
+                    Aún no hay cobros registrados hoy en Autocobro
+                  </p>
+                  <p className="text-xs font-semibold text-slate-500">
+                    Cada pago aprobado aparecerá aquí de inmediato.
+                  </p>
+                </div>
+              ) : (
+                recentAutocobroPayments.map((t, idx) => {
+                  const itemsSummary = (t.items || [])
+                    .map((it) => `${it.quantity}× ${it.name}`)
+                    .join(', ');
+                  const totalPzs = (t.items || []).reduce((s, it) => s + (Number(it.quantity) || 0), 0);
+                  return (
+                    <div
+                      key={t.id}
+                      className={`p-3 rounded-xl border flex items-center justify-between gap-3 ${
+                        idx === 0
+                          ? 'bg-emerald-50 border-emerald-400'
+                          : 'bg-[#FAF8F5] border-slate-200'
+                      }`}
+                    >
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-600 text-white text-[10px] font-black leading-none">
+                            PAGADO ✓
+                          </span>
+                          <span className="text-xs font-black text-black tabular-nums">
+                            {(t.time || '').slice(0, 5) || 'Hoy'}
+                          </span>
+                          <span className="text-xs font-bold text-slate-600 tabular-nums">
+                            · {t.folio}
+                          </span>
+                        </div>
+                        <p className="text-xs font-bold text-slate-800 leading-snug">
+                          {itemsSummary || 'Compra en Autocobro'}
+                        </p>
+                        <div className="flex items-center gap-2 text-[11px] font-semibold text-slate-600">
+                          <span>{totalPzs} {totalPzs === 1 ? 'pieza' : 'piezas'}</span>
+                          {t.cardLast4 && <span>· Tarjeta ····{t.cardLast4}</span>}
+                          {t.cardAuthCode && <span>· Aut. {t.cardAuthCode}</span>}
+                        </div>
+                      </div>
+                      <div className="text-right shrink-0">
+                        <div className="text-xl font-black tabular-nums text-emerald-800 leading-none">
+                          ${(Number(t.total) || 0).toFixed(2)}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
+            <div className="p-3 border-t border-slate-200 bg-slate-50">
+              <button
+                type="button"
+                onClick={() => setShowRecentModal(false)}
+                className="w-full h-11 rounded-xl bg-black hover:bg-neutral-800 text-white text-sm font-black cursor-pointer transition-colors"
+              >
+                Cerrar
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Modal para instalar App de Autocobro en iPad y Android sin navegador */}
       <AutocobroAppInstallModal
         isOpen={isInstallModalOpen}
