@@ -29,6 +29,7 @@ import {
 } from '../../types';
 import {
   formatLocalDate,
+  getDeletedShiftCutIds,
   getTodayString,
   getDailyDeliverySheet,
   getNormalizedDriverCustomerItems,
@@ -80,6 +81,7 @@ interface ExecutiveHistoryDashboardProps {
   onChangeBranchScope: (scope: ExecutiveBranchScope) => void;
   onSelectDate: (dateStr: string) => void;
   onPreviewShiftCut?: (cut: ShiftCutRecord) => void;
+  onDeleteShiftCut?: (cut: ShiftCutRecord) => void | Promise<void>;
   onSyncCloud: () => void;
   isSyncingCloud: boolean;
   onPrintFullDay: () => void;
@@ -178,6 +180,7 @@ export const ExecutiveHistoryDashboard: React.FC<ExecutiveHistoryDashboardProps>
   onChangeBranchScope,
   onSelectDate,
   onPreviewShiftCut,
+  onDeleteShiftCut,
   onSyncCloud,
   isSyncingCloud,
   onPrintFullDay,
@@ -299,19 +302,54 @@ export const ExecutiveHistoryDashboard: React.FC<ExecutiveHistoryDashboardProps>
     [mergedDriverCustomers]
   );
 
-  // Combinar cortes de caja (local + nube del mes visible) sin duplicados para vista rápida de faltantes/sobrantes
+  // Combinar cortes de caja (local + nube del mes visible) sin duplicados ni eliminados
+  const [deletedCutTick, setDeletedCutTick] = useState<number>(0);
+
+  const handleDeleteShiftCut = async (cut: ShiftCutRecord) => {
+    // Limpiar inmediatamente del caché mensual en memoria
+    monthCacheRef.current.forEach((ds, k) => {
+      if (ds?.shiftCuts?.length) {
+        monthCacheRef.current.set(k, {
+          ...ds,
+          shiftCuts: ds.shiftCuts.filter(
+            (c) => !(cut.id && c.id === cut.id) && !(cut.folio && c.folio === cut.folio)
+          )
+        });
+      }
+    });
+    setCloudMonthData((prev) =>
+      prev
+        ? {
+            ...prev,
+            shiftCuts: prev.shiftCuts.filter(
+              (c) => !(cut.id && c.id === cut.id) && !(cut.folio && c.folio === cut.folio)
+            )
+          }
+        : prev
+    );
+    setDeletedCutTick((v) => v + 1);
+    if (onDeleteShiftCut) {
+      await onDeleteShiftCut(cut);
+    }
+  };
+
   const mergedShiftCuts = useMemo(() => {
+    const deleted = getDeletedShiftCutIds();
     const map = new Map<string, ShiftCutRecord>();
     if (cloudMonthData?.shiftCuts) {
       for (const c of cloudMonthData.shiftCuts) {
-        if (c && (c.id || c.folio)) map.set(String(c.id || c.folio), c);
+        if (!c || !(c.id || c.folio)) continue;
+        if ((c.id && deleted.has(c.id)) || (c.folio && deleted.has(c.folio))) continue;
+        map.set(String(c.id || c.folio), c);
       }
     }
     for (const c of shiftCuts) {
-      if (c && (c.id || c.folio)) map.set(String(c.id || c.folio), c);
+      if (!c || !(c.id || c.folio)) continue;
+      if ((c.id && deleted.has(c.id)) || (c.folio && deleted.has(c.folio))) continue;
+      map.set(String(c.id || c.folio), c);
     }
     return Array.from(map.values());
-  }, [cloudMonthData, shiftCuts]);
+  }, [cloudMonthData, shiftCuts, deletedCutTick]);
 
   // Combinar salidas de caja (local + nube del mes visible y semanas Lun–Lun adyacentes) sin duplicados
   const mergedOutflows = useMemo(() => {
@@ -1168,7 +1206,7 @@ export const ExecutiveHistoryDashboard: React.FC<ExecutiveHistoryDashboardProps>
               · {calendarData.activeDaysCount} días con venta
             </span>
             <span className="text-emerald-700 font-medium">
-              Verde = días más altos del mes
+              Ventas reales registradas · Verde = días más altos
             </span>
           </div>
         </section>
@@ -1380,6 +1418,7 @@ export const ExecutiveHistoryDashboard: React.FC<ExecutiveHistoryDashboardProps>
         viewMonthIdx={viewMonthIdx}
         onSelectDate={handleCalendarDayClick}
         onPreviewShiftCut={onPreviewShiftCut}
+        onDeleteShiftCut={handleDeleteShiftCut}
       />
 
       {/* FILA 2: GRÁFICA DÍAS DE MAYOR VENTA (LUN–DOM) + TOP PRODUCTOS NO PAN */}

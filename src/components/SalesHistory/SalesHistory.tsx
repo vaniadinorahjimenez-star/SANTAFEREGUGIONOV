@@ -52,6 +52,7 @@ import {
   shiftLocalDate,
   loadOutflows, 
   loadShiftCuts, 
+  deleteShiftCutLocal,
   getNowTimeString, 
   resolveTicketShift,
   getDailyDeliverySheet,
@@ -69,6 +70,7 @@ import {
 } from '../../services/cloudSyncService';
 import { fetchDailyDeliveryFromFirestore } from '../../services/firebase';
 import {
+  deleteShiftCutFromSupabase,
   getCachedSupabaseStatus,
   onSupabaseStatusChange,
   getSupabasePendingCount
@@ -253,6 +255,20 @@ export const SalesHistory: React.FC<SalesHistoryProps> = ({
       unsubCloud();
     };
   }, [todayStr]);
+
+  const handleDeleteShiftCut = async (cut: ShiftCutRecord) => {
+    const remaining = deleteShiftCutLocal(cut);
+    setSavedShiftCuts(remaining);
+    if (shiftCutToPreview && ((cut.id && shiftCutToPreview.id === cut.id) || (cut.folio && shiftCutToPreview.folio === cut.folio))) {
+      setShiftCutToPreview(null);
+    }
+    if (cut.id) {
+      await deleteShiftCutFromSupabase(cut.id).catch(() => {});
+    }
+    if (cut.folio && cut.folio !== cut.id) {
+      await deleteShiftCutFromSupabase(cut.folio).catch(() => {});
+    }
+  };
 
   const handleManualSyncCloud = async () => {
     setIsSyncingCloud(true);
@@ -1984,6 +2000,7 @@ export const SalesHistory: React.FC<SalesHistoryProps> = ({
           setHistoryViewMode('dia');
           playBeep(650, 'sine', 0.03);
         }}
+        onDeleteShiftCut={handleDeleteShiftCut}
         onPreviewShiftCut={(cut) => setShiftCutToPreview(cut)}
         onSyncCloud={handleManualSyncCloud}
         isSyncingCloud={isSyncingCloud}

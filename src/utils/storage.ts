@@ -971,6 +971,7 @@ export const DELETED_VIP_CUSTOMERS_KEY = 'santafe_deleted_vip_customers_ids_v1';
 export const DELETED_VIP_ORDERS_KEY = 'santafe_deleted_vip_orders_ids_v1';
 export const DELETED_OUTFLOWS_KEY = 'santafe_deleted_outflows_ids_v1';
 export const DELETED_DRIVER_CUSTOMERS_KEY = 'santafe_deleted_driver_customers_ids_v1';
+export const DELETED_SHIFT_CUTS_KEY = 'santafe_deleted_shift_cuts_ids_v1';
 
 function getDeletedSet(storageKey: string): Set<string> {
   try {
@@ -1101,6 +1102,14 @@ export function markDriverCustomerAsDeleted(customerId: string): void {
   addDeletedToSet(DELETED_DRIVER_CUSTOMERS_KEY, [customerId]);
 }
 
+export function getDeletedShiftCutIds(): Set<string> {
+  return getDeletedSet(DELETED_SHIFT_CUTS_KEY);
+}
+
+export function markShiftCutAsDeleted(cutId?: string, folio?: string): void {
+  addDeletedToSet(DELETED_SHIFT_CUTS_KEY, [cutId, folio]);
+}
+
 /**
  * Helper para combinar / fusionar Pedidos sin perder cobros ni adelantos.
  */
@@ -1159,14 +1168,17 @@ export function mergeOrders(existing: BakeryOrder[], incoming: BakeryOrder[]): B
  * Helper para combinar Cortes de Turno
  */
 export function mergeShiftCuts(existing: ShiftCutRecord[], incoming: ShiftCutRecord[]): ShiftCutRecord[] {
+  const deleted = getDeletedShiftCutIds();
   const map = new Map<string, ShiftCutRecord>();
   for (const c of existing || []) {
     if (!c) continue;
+    if ((c.id && deleted.has(c.id)) || (c.folio && deleted.has(c.folio))) continue;
     const key = c.id || c.folio || `${c.date}_${c.shiftName}`;
     map.set(key, c);
   }
   for (const c of incoming || []) {
     if (!c) continue;
+    if ((c.id && deleted.has(c.id)) || (c.folio && deleted.has(c.folio))) continue;
     const key = c.id || c.folio || `${c.date}_${c.shiftName}`;
     map.set(key, { ...(map.get(key) || {}), ...c });
   }
@@ -2504,7 +2516,17 @@ export function saveOutflows(outflows: CashOutflowItem[], forceOverwrite: boolea
 export function loadShiftCuts(): ShiftCutRecord[] {
   try {
     const raw = safeGetItem(STORAGE_KEYS.SHIFT_CUTS);
-    if (raw) return JSON.parse(raw);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        const deleted = getDeletedShiftCutIds();
+        if (deleted.size === 0) return parsed;
+        return parsed.filter(
+          (c: ShiftCutRecord) =>
+            c && !(c.id && deleted.has(c.id)) && !(c.folio && deleted.has(c.folio))
+        );
+      }
+    }
   } catch (e) {
     console.error('Error loading shift cuts', e);
   }
@@ -2518,11 +2540,11 @@ export function saveShiftCuts(cuts: ShiftCutRecord[], forceOverwrite: boolean = 
   try {
     if (forceOverwrite) {
       safeSetItem(STORAGE_KEYS.SHIFT_CUTS, JSON.stringify(cuts));
-      return;
+    } else {
+      const current = loadShiftCuts();
+      const merged = mergeShiftCuts(current, cuts);
+      safeSetItem(STORAGE_KEYS.SHIFT_CUTS, JSON.stringify(merged));
     }
-    const current = loadShiftCuts();
-    const merged = mergeShiftCuts(current, cuts);
-    safeSetItem(STORAGE_KEYS.SHIFT_CUTS, JSON.stringify(merged));
   } catch (e) {
     try {
       safeSetItem(STORAGE_KEYS.SHIFT_CUTS, JSON.stringify(cuts));
@@ -2531,6 +2553,22 @@ export function saveShiftCuts(cuts: ShiftCutRecord[], forceOverwrite: boolean = 
   try {
     window.dispatchEvent(new CustomEvent('shiftCutsUpdated'));
   } catch (_) {}
+}
+
+/**
+ * Elimina un corte de turno localmente y lo marca en tombstone para que no reaparezca al sincronizar
+ */
+export function deleteShiftCutLocal(cut: Pick<ShiftCutRecord, 'id' | 'folio'>): ShiftCutRecord[] {
+  markShiftCutAsDeleted(cut.id, cut.folio);
+  const current = loadShiftCuts();
+  const filtered = current.filter((c) => {
+    if (!c) return false;
+    if (cut.id && c.id === cut.id) return false;
+    if (cut.folio && c.folio === cut.folio) return false;
+    return true;
+  });
+  saveShiftCuts(filtered, true);
+  return filtered;
 }
 
 // Generate formatted WhatsApp message for Shift Cut

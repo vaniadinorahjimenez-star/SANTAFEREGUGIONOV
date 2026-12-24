@@ -13,6 +13,7 @@ import {
   Receipt,
   RefreshCw,
   Save,
+  Trash2,
   X
 } from 'lucide-react';
 import {
@@ -23,7 +24,9 @@ import {
   ShiftCutRecord
 } from '../../types';
 import {
+  deleteShiftCutLocal,
   formatLocalDate,
+  getDeletedShiftCutIds,
   getTodayString,
   getYesterdayString,
   loadCashDayAudits,
@@ -40,6 +43,7 @@ import {
   SHORT_DAY_NAMES_ES
 } from '../../utils/salesAnalyticsUtils';
 import {
+  deleteShiftCutFromSupabase,
   fetchCashDayAuditsFromSupabase,
   fetchHistoryMonthDataset,
   HistoryMonthDataset,
@@ -60,6 +64,7 @@ interface CashDailyValidationPanelProps {
   viewMonthIdx: number;
   onSelectDate?: (dateStr: string) => void;
   onPreviewShiftCut?: (cut: ShiftCutRecord) => void;
+  onDeleteShiftCut?: (cut: ShiftCutRecord) => void | Promise<void>;
 }
 
 interface NormalizedDayOutflow {
@@ -197,7 +202,8 @@ export const CashDailyValidationPanel: React.FC<CashDailyValidationPanelProps> =
   viewYear,
   viewMonthIdx,
   onSelectDate,
-  onPreviewShiftCut
+  onPreviewShiftCut,
+  onDeleteShiftCut
 }) => {
   const todayStr = getTodayString();
   const yesterdayStr = getYesterdayString();
@@ -256,6 +262,9 @@ export const CashDailyValidationPanel: React.FC<CashDailyValidationPanelProps> =
   const [editorHasFlag, setEditorHasFlag] = useState<boolean>(false);
   const [expandedOutflowsKey, setExpandedOutflowsKey] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [confirmDeleteCutKey, setConfirmDeleteCutKey] = useState<string | null>(null);
+  const [deletingCutKey, setDeletingCutKey] = useState<string | null>(null);
+  const [deletedCutsVersion, setDeletedCutsVersion] = useState<number>(0);
 
   const refreshAuditsFromLocal = useCallback(() => {
     const map: Record<string, CashDayAuditRecord> = {};
@@ -394,17 +403,67 @@ export const CashDailyValidationPanel: React.FC<CashDailyValidationPanelProps> =
   }, [extraCloudData, tickets]);
 
   const allShiftCuts = useMemo(() => {
+    const deleted = getDeletedShiftCutIds();
     const map = new Map<string, ShiftCutRecord>();
     if (extraCloudData?.shiftCuts) {
       for (const c of extraCloudData.shiftCuts) {
-        if (c && (c.id || c.folio)) map.set(String(c.id || c.folio), c);
+        if (!c || !(c.id || c.folio)) continue;
+        if ((c.id && deleted.has(c.id)) || (c.folio && deleted.has(c.folio))) continue;
+        map.set(String(c.id || c.folio), c);
       }
     }
     for (const c of shiftCuts) {
-      if (c && (c.id || c.folio)) map.set(String(c.id || c.folio), c);
+      if (!c || !(c.id || c.folio)) continue;
+      if ((c.id && deleted.has(c.id)) || (c.folio && deleted.has(c.folio))) continue;
+      map.set(String(c.id || c.folio), c);
     }
     return Array.from(map.values());
-  }, [extraCloudData, shiftCuts]);
+  }, [extraCloudData, shiftCuts, deletedCutsVersion]);
+
+  const handleConfirmDeleteShiftCut = async (cut: ShiftCutRecord, cutKey: string) => {
+    setDeletingCutKey(cutKey);
+    try {
+      // 1) Eliminar en localStorage + marcar tombstone para que no reviva al sincronizar
+      deleteShiftCutLocal(cut);
+
+      // 2) Limpiar caché local de este panel inmediatamente
+      rangeCacheRef.current.forEach((ds, k) => {
+        if (ds?.shiftCuts?.length) {
+          rangeCacheRef.current.set(k, {
+            ...ds,
+            shiftCuts: ds.shiftCuts.filter(
+              c => !(cut.id && c.id === cut.id) && !(cut.folio && c.folio === cut.folio)
+            )
+          });
+        }
+      });
+      setExtraCloudData(prev =>
+        prev
+          ? {
+              ...prev,
+              shiftCuts: prev.shiftCuts.filter(
+                c => !(cut.id && c.id === cut.id) && !(cut.folio && c.folio === cut.folio)
+              )
+            }
+          : prev
+      );
+      setDeletedCutsVersion(v => v + 1);
+      setConfirmDeleteCutKey(null);
+      playBeep(520, 'sine', 0.06);
+
+      // 3) Notificar al padre o eliminar directo en Supabase
+      if (onDeleteShiftCut) {
+        await onDeleteShiftCut(cut);
+      } else {
+        if (cut.id) await deleteShiftCutFromSupabase(cut.id).catch(() => {});
+        if (cut.folio && cut.folio !== cut.id) {
+          await deleteShiftCutFromSupabase(cut.folio).catch(() => {});
+        }
+      }
+    } finally {
+      setDeletingCutKey(null);
+    }
+  };
 
   const allNormalizedOutflows = useMemo<NormalizedDayOutflow[]>(() => {
     const byKey = new Map<string, NormalizedDayOutflow>();
@@ -612,7 +671,8 @@ export const CashDailyValidationPanel: React.FC<CashDailyValidationPanelProps> =
         return hasDiff || hasComment || Boolean(audit?.hasFlag);
       });
     }
-    return list;
+    // Mostrar siempre el día más reciente (hoy) al principio y hacia atrás
+    return [...list].sort((a, b) => b.dateStr.localeCompare(a.dateStr));
   }, [dayRows, periodMode, hideEmptyDays, onlyIssuesOrComments, auditsMap]);
 
   // Totales acumulados del período visible
@@ -1438,38 +1498,126 @@ export const CashDailyValidationPanel: React.FC<CashDailyValidationPanelProps> =
                         </div>
                       </div>
 
-                      {/* Detalle rápido de cortes T1/T2 */}
-                      {row.cuts.length > 0 && (
-                        <div className="space-y-1">
-                          <div className="text-[10.5px] font-bold text-slate-500 uppercase">
-                            Cortes registrados
-                          </div>
+                      {/* Detalle rápido de cortes T1/T2 con botón de basurita para eliminar duplicados/incorrectos */}
+                      {row.cuts.length > 0 && (() => {
+                        const shiftCounts = new Map<string, number>();
+                        row.cuts.forEach(c => {
+                          const lbl = getShortShiftLabel(c.shiftName);
+                          shiftCounts.set(lbl, (shiftCounts.get(lbl) || 0) + 1);
+                        });
+
+                        return (
                           <div className="space-y-1">
-                            {row.cuts.map((cut, idx) => {
-                              const counted = getCutCountedCash(cut);
-                              return (
-                                <button
-                                  key={cut.id || cut.folio || idx}
-                                  type="button"
-                                  onClick={() => onPreviewShiftCut?.(cut)}
-                                  className="w-full px-2.5 py-1.5 rounded-lg bg-slate-50 hover:bg-slate-100 border border-slate-200 flex items-center justify-between gap-2 text-xs text-left cursor-pointer transition-colors"
-                                >
-                                  <span className="truncate font-semibold text-slate-800 flex items-center gap-1.5">
-                                    <Receipt className="w-3 h-3 text-slate-400 shrink-0" />
-                                    <span className="font-mono font-black text-slate-900">
-                                      {getShortShiftLabel(cut.shiftName)}
-                                    </span>
-                                    <span className="truncate">{cut.cashierName || 'Sin nombre'}</span>
-                                  </span>
-                                  <span className="font-mono font-bold text-slate-900 shrink-0 tabular-nums">
-                                    {formatMoney(counted)}
-                                  </span>
-                                </button>
-                              );
-                            })}
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-[10.5px] font-bold text-slate-500 uppercase">
+                                Cortes registrados
+                              </span>
+                              {Array.from(shiftCounts.values()).some(cnt => cnt > 1) && (
+                                <span className="text-[10px] font-bold text-amber-800 bg-amber-100 border border-amber-300 px-1.5 py-0.5 rounded">
+                                  Posible duplicado
+                                </span>
+                              )}
+                            </div>
+                            <div className="space-y-1">
+                              {row.cuts.map((cut, idx) => {
+                                const counted = getCutCountedCash(cut);
+                                const shiftLbl = getShortShiftLabel(cut.shiftName);
+                                const isDupShift = (shiftCounts.get(shiftLbl) || 0) > 1;
+                                const cutKey = `${key}_${cut.id || cut.folio || idx}`;
+                                const isConfirmingDelete = confirmDeleteCutKey === cutKey;
+                                const isDeletingThis = deletingCutKey === cutKey;
+
+                                return (
+                                  <div
+                                    key={cut.id || cut.folio || idx}
+                                    className={`rounded-lg border transition-colors ${
+                                      isConfirmingDelete
+                                        ? 'bg-rose-50 border-rose-300'
+                                        : isDupShift
+                                        ? 'bg-amber-50/70 border-amber-200'
+                                        : 'bg-slate-50 border-slate-200'
+                                    }`}
+                                  >
+                                    <div className="flex items-center gap-1 pr-1">
+                                      <button
+                                        type="button"
+                                        onClick={() => onPreviewShiftCut?.(cut)}
+                                        className="flex-1 min-w-0 px-2.5 py-1.5 flex items-center justify-between gap-2 text-xs text-left cursor-pointer hover:bg-black/5 rounded-l-lg transition-colors"
+                                        title="Ver detalle completo de este corte"
+                                      >
+                                        <span className="truncate font-semibold text-slate-800 flex items-center gap-1.5 min-w-0">
+                                          <Receipt className="w-3 h-3 text-slate-400 shrink-0" />
+                                          <span className="font-mono font-black text-slate-900 shrink-0">
+                                            {shiftLbl}
+                                          </span>
+                                          <span className="truncate">
+                                            {cut.cashierName || 'Sin nombre'}
+                                          </span>
+                                          {cut.time && (
+                                            <span className="text-[10px] font-mono text-slate-400 shrink-0">
+                                              {cut.time}
+                                            </span>
+                                          )}
+                                        </span>
+                                        <span className="font-mono font-bold text-slate-900 shrink-0 tabular-nums">
+                                          {formatMoney(counted)}
+                                        </span>
+                                      </button>
+
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setConfirmDeleteCutKey(prev =>
+                                            prev === cutKey ? null : cutKey
+                                          )
+                                        }
+                                        disabled={isDeletingThis}
+                                        className={`p-1.5 rounded-md transition-colors cursor-pointer shrink-0 ${
+                                          isConfirmingDelete
+                                            ? 'bg-rose-600 text-white'
+                                            : 'text-slate-400 hover:text-rose-600 hover:bg-rose-100'
+                                        }`}
+                                        title="Eliminar corte duplicado o incorrecto"
+                                        aria-label="Eliminar corte"
+                                      >
+                                        <Trash2 className="w-3.5 h-3.5" />
+                                      </button>
+                                    </div>
+
+                                    {isConfirmingDelete && (
+                                      <div className="px-2.5 py-1.5 border-t border-rose-200 flex items-center justify-between gap-2 text-[11px]">
+                                        <span className="font-bold text-rose-900">
+                                          ¿Borrar este corte ({shiftLbl} · {formatMoney(counted)})?
+                                        </span>
+                                        <div className="flex items-center gap-1.5 shrink-0">
+                                          <button
+                                            type="button"
+                                            onClick={() => setConfirmDeleteCutKey(null)}
+                                            disabled={isDeletingThis}
+                                            className="px-2 py-0.5 rounded bg-white hover:bg-slate-100 border border-slate-300 text-slate-700 font-bold cursor-pointer"
+                                          >
+                                            No
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              handleConfirmDeleteShiftCut(cut, cutKey)
+                                            }
+                                            disabled={isDeletingThis}
+                                            className="px-2 py-0.5 rounded bg-rose-600 hover:bg-rose-700 text-white font-black cursor-pointer disabled:opacity-50"
+                                          >
+                                            {isDeletingThis ? 'Borrando...' : 'Sí, borrar'}
+                                          </button>
+                                        </div>
+                                      </div>
+                                    )}
+                                  </div>
+                                );
+                              })}
+                            </div>
                           </div>
-                        </div>
-                      )}
+                        );
+                      })()}
                     </div>
                   </div>
 

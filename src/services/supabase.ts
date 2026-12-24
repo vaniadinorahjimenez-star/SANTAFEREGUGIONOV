@@ -1455,6 +1455,10 @@ export async function saveShiftCutToSupabase(cut: ShiftCutRecord): Promise<boole
   return upsertViaSupabase('shiftCuts', { ...cut, branch: branchId, branchId });
 }
 
+export async function deleteShiftCutFromSupabase(cutId: string): Promise<boolean> {
+  return deleteViaSupabase('shiftCuts', cutId);
+}
+
 export async function fetchShiftCutsFromSupabase(): Promise<ShiftCutRecord[]> {
   return fetchCollectionViaSupabase<ShiftCutRecord>('shiftCuts');
 }
