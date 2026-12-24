@@ -473,4 +473,16 @@ export interface DriverDaySettlement {
   updatedAt: string;
 }
 
+export interface CashDayAuditRecord {
+  id: string; // `cash_audit_${date}_${branch}`
+  date: string; // YYYY-MM-DD
+  branch: BranchId; // 'refugio' | 'zakia'
+  validated: boolean;
+  countedCashOverride?: number | null;
+  hasFlag?: boolean;
+  comment?: string;
+  updatedAt: string;
+}
+
+
 

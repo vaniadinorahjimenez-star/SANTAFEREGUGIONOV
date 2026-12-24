@@ -36,6 +36,7 @@ import {
   shiftLocalDate
 } from '../../utils/storage';
 import { CashVarianceQuickPanel } from './CashVarianceQuickPanel';
+import { CashDailyValidationPanel } from './CashDailyValidationPanel';
 import { AverageTicketStatsPanel } from './AverageTicketStatsPanel';
 import { OutflowsPayrollPanel } from './OutflowsPayrollPanel';
 import { SalesHistoryAgentPanel } from './SalesHistoryAgentPanel';
@@ -1330,6 +1331,16 @@ export const ExecutiveHistoryDashboard: React.FC<ExecutiveHistoryDashboardProps>
               <button
                 type="button"
                 onClick={() => {
+                  const el = document.getElementById('cash-daily-validation-panel');
+                  el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                }}
+                className="font-semibold text-emerald-700 hover:text-emerald-900 underline-offset-2 hover:underline cursor-pointer whitespace-nowrap"
+              >
+                Validar cuentas (Lista)
+              </button>
+              <button
+                type="button"
+                onClick={() => {
                   const el = document.getElementById('outflows-payroll-panel');
                   el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
                 }}
@@ -1357,6 +1368,19 @@ export const ExecutiveHistoryDashboard: React.FC<ExecutiveHistoryDashboardProps>
           </div>
         </section>
       </div>
+
+      {/* FILA 1B: VALIDACIÓN DE CUENTAS DE CAJA POR DÍA / SEMANA / MES (ESTILO REPARTO + COMENTARIOS) */}
+      <CashDailyValidationPanel
+        tickets={mergedTickets}
+        shiftCuts={mergedShiftCuts}
+        outflows={mergedOutflows}
+        branchScope={branchScope}
+        selectedDate={selectedDate}
+        viewYear={viewYear}
+        viewMonthIdx={viewMonthIdx}
+        onSelectDate={handleCalendarDayClick}
+        onPreviewShiftCut={onPreviewShiftCut}
+      />
 
       {/* FILA 2: GRÁFICA DÍAS DE MAYOR VENTA (LUN–DOM) + TOP PRODUCTOS NO PAN */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-stretch">

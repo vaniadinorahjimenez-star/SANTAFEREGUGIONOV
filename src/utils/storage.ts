@@ -21,6 +21,7 @@ import {
   DeliveryRunMetadata,
   DeliveryShift,
   DriverDaySettlement,
+  CashDayAuditRecord,
   DeliveryClientIssue,
   DeliveryClientBreadItem
 } from '../types';
@@ -3923,5 +3924,84 @@ export function evaluateDriverShiftMismatch(
     hasAnyComment
   };
 }
+
+const CASH_DAY_AUDITS_STORAGE_KEY = 'bakery_cash_day_audits_v1';
+
+export function loadCashDayAudits(): CashDayAuditRecord[] {
+  try {
+    const raw = safeGetItem(CASH_DAY_AUDITS_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) return parsed;
+    }
+  } catch {
+    // ignore
+  }
+  return [];
+}
+
+export function saveCashDayAudits(records: CashDayAuditRecord[]): void {
+  try {
+    safeSetItem(CASH_DAY_AUDITS_STORAGE_KEY, JSON.stringify(records));
+  } catch {
+    // ignore
+  }
+}
+
+export function mergeCashDayAudits(
+  existing: CashDayAuditRecord[],
+  incoming: CashDayAuditRecord[]
+): CashDayAuditRecord[] {
+  const map = new Map<string, CashDayAuditRecord>();
+  const put = (rec: CashDayAuditRecord) => {
+    if (!rec?.id || !rec?.date) return;
+    const prev = map.get(rec.id);
+    if (!prev) {
+      map.set(rec.id, rec);
+      return;
+    }
+    const prevTs = prev.updatedAt ? Date.parse(prev.updatedAt) || 0 : 0;
+    const nextTs = rec.updatedAt ? Date.parse(rec.updatedAt) || 0 : 0;
+    map.set(rec.id, nextTs >= prevTs ? { ...prev, ...rec } : { ...rec, ...prev });
+  };
+  (existing || []).forEach(put);
+  (incoming || []).forEach(put);
+  return Array.from(map.values()).sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+}
+
+export function upsertCashDayAuditLocal(
+  date: string,
+  branch: 'refugio' | 'zakia',
+  patch: {
+    validated?: boolean;
+    countedCashOverride?: number | null;
+    hasFlag?: boolean;
+    comment?: string;
+  }
+): CashDayAuditRecord {
+  const id = `cash_audit_${date}_${branch}`;
+  const current = loadCashDayAudits();
+  const prev = current.find(r => r.id === id);
+  const record: CashDayAuditRecord = {
+    id,
+    date,
+    branch,
+    validated: patch.validated !== undefined ? patch.validated : Boolean(prev?.validated),
+    countedCashOverride:
+      patch.countedCashOverride !== undefined
+        ? patch.countedCashOverride
+        : prev?.countedCashOverride ?? null,
+    hasFlag: patch.hasFlag !== undefined ? patch.hasFlag : Boolean(prev?.hasFlag),
+    comment: patch.comment !== undefined ? patch.comment : prev?.comment || '',
+    updatedAt: new Date().toISOString()
+  };
+  const merged = mergeCashDayAudits(current, [record]);
+  saveCashDayAudits(merged);
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new Event('cashDayAuditsUpdated'));
+  }
+  return record;
+}
+
 
 

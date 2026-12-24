@@ -1783,6 +1783,72 @@ export function subscribeToSupabaseDriverSettlements(onUpdate: (settlements: Dri
   );
 }
 
+function normalizeCashAuditFromRow(item: any): import('../types').CashDayAuditRecord | null {
+  if (!item || typeof item.id !== 'string' || !item.id.startsWith('cash_audit_') || !item.date) {
+    return null;
+  }
+  const branch = item.branch === 'zakia' || item.driverId === 'caja_zakia' ? 'zakia' : 'refugio';
+  return {
+    id: item.id,
+    date: String(item.date).slice(0, 10),
+    branch,
+    validated: Boolean(item.validated ?? item.settled),
+    countedCashOverride:
+      item.countedCashOverride !== undefined && item.countedCashOverride !== null && Number.isFinite(Number(item.countedCashOverride))
+        ? Number(item.countedCashOverride)
+        : null,
+    hasFlag: Boolean(item.hasFlag ?? item.hasMismatch),
+    comment: typeof item.comment === 'string' ? item.comment : '',
+    updatedAt: String(item.updatedAt || new Date().toISOString())
+  };
+}
+
+export async function saveCashDayAuditToSupabase(
+  audit: import('../types').CashDayAuditRecord
+): Promise<boolean> {
+  return upsertViaSupabase('driverSettlements', {
+    id: audit.id,
+    date: audit.date,
+    driverId: audit.branch === 'zakia' ? 'caja_zakia' : 'caja_refugio',
+    shift: 'caja_diaria',
+    settled: Boolean(audit.validated),
+    recordKind: 'cash_day_audit',
+    branch: audit.branch,
+    validated: Boolean(audit.validated),
+    countedCashOverride: audit.countedCashOverride ?? null,
+    hasFlag: Boolean(audit.hasFlag),
+    comment: audit.comment || '',
+    updatedAt: audit.updatedAt || new Date().toISOString(),
+  });
+}
+
+export async function fetchCashDayAuditsFromSupabase(): Promise<import('../types').CashDayAuditRecord[]> {
+  const rows = await fetchCollectionViaSupabase<any>('driverSettlements');
+  const out: import('../types').CashDayAuditRecord[] = [];
+  for (const row of rows) {
+    const norm = normalizeCashAuditFromRow(row);
+    if (norm) out.push(norm);
+  }
+  return out;
+}
+
+export function subscribeToSupabaseCashDayAudits(
+  onUpdate: (audits: import('../types').CashDayAuditRecord[]) => void
+): () => void {
+  return subscribeCollectionRealtime<any>(
+    'driverSettlements',
+    (rows) => {
+      const audits: import('../types').CashDayAuditRecord[] = [];
+      for (const row of rows) {
+        const norm = normalizeCashAuditFromRow(row);
+        if (norm) audits.push(norm);
+      }
+      onUpdate(audits);
+    },
+    (item) => Boolean(item && typeof item.id === 'string' && item.id.startsWith('cash_audit_') && item.date)
+  );
+}
+
 export async function fetchDeletedIdsFromSupabase(): Promise<Record<string, string[]>> {
   const grouped: Record<string, string[]> = {};
   if (!browserSupabaseClient) return grouped;
