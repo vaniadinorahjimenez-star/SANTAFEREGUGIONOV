@@ -29,6 +29,7 @@ import {
 } from '../../types';
 import {
   formatLocalDate,
+  getDeletedOutflowIds,
   getDeletedShiftCutIds,
   getTodayString,
   getDailyDeliverySheet,
@@ -136,9 +137,27 @@ function formatMoney(amount: number): string {
 
 function formatCompactMoney(amount: number): string {
   const n = Math.round(amount || 0);
-  if (n <= 0) return '';
-  if (n >= 10000) return `$${(n / 1000).toFixed(1).replace(/\.0$/, '')}k`;
-  return `$${n.toLocaleString('es-MX')}`;
+  if (n === 0) return '$0';
+  const sign = n < 0 ? '-' : '';
+  const abs = Math.abs(n);
+  if (abs >= 10000) return `${sign}$${(abs / 1000).toFixed(1).replace(/\.0$/, '')}k`;
+  return `${sign}$${abs.toLocaleString('es-MX')}`;
+}
+
+function extractOutflowDate(item: CashOutflowItem, fallbackDate?: string): string {
+  if (item.date && /^\d{4}-\d{2}-\d{2}$/.test(item.date.trim())) {
+    return item.date.trim();
+  }
+  if (item.createdAt) {
+    const parsed = new Date(item.createdAt);
+    if (!isNaN(parsed.getTime())) return formatLocalDate(parsed);
+    const iso = item.createdAt.slice(0, 10);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(iso)) return iso;
+  }
+  if (fallbackDate && /^\d{4}-\d{2}-\d{2}$/.test(fallbackDate.trim())) {
+    return fallbackDate.trim();
+  }
+  return getTodayString();
 }
 
 function extractVipDate(vo: VipOrder, fallback: string): string {
@@ -706,7 +725,82 @@ export const ExecutiveHistoryDashboard: React.FC<ExecutiveHistoryDashboardProps>
     };
   }, [activeDates, dailyBucketsMap]);
 
-  // Celdas del calendario mensual (estilo Google Flights: Lunes a Domingo)
+  // Salidas de caja deduplicadas por fecha y sucursal (para descontarlas en el calendario de ventas)
+  const dailyOutflowsMap = useMemo(() => {
+    const deletedOutflows = getDeletedOutflowIds();
+    const seen = new Map<string, { date: string; branch: 'zakia' | 'refugio'; amount: number }>();
+
+    const register = (raw: CashOutflowItem, fallbackDate?: string, fallbackBranch?: 'zakia' | 'refugio') => {
+      if (!raw) return;
+      if (raw.id && deletedOutflows.has(String(raw.id))) return;
+      const amt = Number(raw.amount) || 0;
+      if (amt <= 0) return;
+      const resolvedDate = extractOutflowDate(raw, fallbackDate);
+      const resolvedBranch: 'zakia' | 'refugio' =
+        raw.branch === 'zakia' || (!raw.branch && fallbackBranch === 'zakia') ? 'zakia' : 'refugio';
+      const normConcept = (raw.concept || 'Salida').trim().toLowerCase().replace(/\s+/g, ' ');
+      const key =
+        raw.id && String(raw.id).trim()
+          ? String(raw.id).trim()
+          : `${resolvedDate}|${resolvedBranch}|${amt}|${normConcept}|${(raw.time || '').trim()}`;
+      if (!seen.has(key)) {
+        seen.set(key, { date: resolvedDate, branch: resolvedBranch, amount: amt });
+      }
+    };
+
+    for (const o of mergedOutflows) register(o);
+    for (const cut of mergedShiftCuts) {
+      const cutDate = String(cut.date || '').slice(0, 10);
+      const cutBranch: 'zakia' | 'refugio' = cut.branch === 'zakia' ? 'zakia' : 'refugio';
+      if (Array.isArray(cut.outflows)) {
+        for (const o of cut.outflows) register(o, cutDate, cutBranch);
+      }
+    }
+
+    const byDate = new Map<string, { zakia: number; refugio: number; total: number }>();
+    const ensureDay = (d: string) => {
+      let row = byDate.get(d);
+      if (!row) {
+        row = { zakia: 0, refugio: 0, total: 0 };
+        byDate.set(d, row);
+      }
+      return row;
+    };
+
+    for (const item of seen.values()) {
+      const row = ensureDay(item.date);
+      if (item.branch === 'zakia') row.zakia += item.amount;
+      else row.refugio += item.amount;
+      row.total = row.zakia + row.refugio;
+    }
+
+    // Respaldo: si un día+sucursal no tuvo conceptos desglosados pero sí totalOutflows en cortes
+    const cutFallbackTotals = new Map<string, number>();
+    for (const cut of mergedShiftCuts) {
+      const cutDate = String(cut.date || '').slice(0, 10);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(cutDate)) continue;
+      const cutBranch: 'zakia' | 'refugio' = cut.branch === 'zakia' ? 'zakia' : 'refugio';
+      const cutTotalOut = Number(cut.totalOutflows) || 0;
+      if (cutTotalOut <= 0) continue;
+      const k = `${cutDate}|${cutBranch}`;
+      cutFallbackTotals.set(k, (cutFallbackTotals.get(k) || 0) + cutTotalOut);
+    }
+    for (const [k, fallbackAmt] of cutFallbackTotals.entries()) {
+      const [cutDate, cutBranch] = k.split('|') as [string, 'zakia' | 'refugio'];
+      const row = ensureDay(cutDate);
+      if (cutBranch === 'zakia' && row.zakia === 0) {
+        row.zakia = fallbackAmt;
+        row.total = row.zakia + row.refugio;
+      } else if (cutBranch === 'refugio' && row.refugio === 0) {
+        row.refugio = fallbackAmt;
+        row.total = row.zakia + row.refugio;
+      }
+    }
+
+    return byDate;
+  }, [mergedOutflows, mergedShiftCuts]);
+
+  // Celdas del calendario mensual (estilo Google Flights: Lunes a Domingo) — monto final neto descontando salidas del día
   const calendarData = useMemo(() => {
     const { daysInMonth } = getMonthBounds(viewYear, viewMonthIdx);
     const mm = String(viewMonthIdx + 1).padStart(2, '0');
@@ -716,27 +810,42 @@ export const ExecutiveHistoryDashboard: React.FC<ExecutiveHistoryDashboardProps>
     const dayValues: Array<{
       date: string;
       dayNum: number;
+      grossAmount: number;
+      outflowAmount: number;
       amount: number;
+      hasSales: boolean;
       bucket: DailyBucket | undefined;
     }> = [];
 
     let monthTotal = 0;
+    let monthOutflows = 0;
     let activeDaysCount = 0;
 
     for (let day = 1; day <= daysInMonth; day++) {
       const dateStr = `${viewYear}-${mm}-${String(day).padStart(2, '0')}`;
       const bucket = dailyBucketsMap.get(dateStr);
-      const amount =
+      const dayOut = dailyOutflowsMap.get(dateStr);
+      const grossAmount =
         branchScope === 'zakia'
           ? bucket?.zakiaSales || 0
           : branchScope === 'refugio'
           ? (bucket?.refugioSales || 0) + (bucket?.repartoSales || 0) + (bucket?.vipSales || 0)
           : bucket?.totalSales || 0;
-      if (amount > 0) {
+      const outflowAmount =
+        branchScope === 'zakia'
+          ? dayOut?.zakia || 0
+          : branchScope === 'refugio'
+          ? dayOut?.refugio || 0
+          : dayOut?.total || 0;
+      const hasSales = grossAmount > 0 || outflowAmount > 0;
+      const amount = hasSales ? grossAmount - outflowAmount : 0;
+
+      if (hasSales) {
         monthTotal += amount;
-        activeDaysCount += 1;
+        monthOutflows += outflowAmount;
+        if (grossAmount > 0) activeDaysCount += 1;
       }
-      dayValues.push({ date: dateStr, dayNum: day, amount, bucket });
+      dayValues.push({ date: dateStr, dayNum: day, grossAmount, outflowAmount, amount, hasSales, bucket });
     }
 
     // Umbral de días "top" en verde esmeralda (top 25% de los días con venta del mes)
@@ -754,9 +863,10 @@ export const ExecutiveHistoryDashboard: React.FC<ExecutiveHistoryDashboardProps>
         isTopDay: d.amount > 0 && d.amount >= topThreshold
       })),
       monthTotal,
+      monthOutflows,
       activeDaysCount
     };
-  }, [viewYear, viewMonthIdx, dailyBucketsMap, branchScope]);
+  }, [viewYear, viewMonthIdx, dailyBucketsMap, dailyOutflowsMap, branchScope]);
 
   // Gráfica de Días de Mayor Venta (Lunes → Domingo) basada en todo el mes visible (para tomar decisiones reales)
   const weekdayChartAnalytics = useMemo(() => {
@@ -1143,7 +1253,7 @@ export const ExecutiveHistoryDashboard: React.FC<ExecutiveHistoryDashboardProps>
                 const isWeekEnd = isInWeekBand && dowMonFirst === 6;
 
                 const tooltipText = day.bucket
-                  ? `${day.date} — Total ${formatMoney(day.bucket.totalSales)} | Mostrador ${formatMoney(day.bucket.zakiaSales + day.bucket.refugioSales)} (Zakia ${formatMoney(day.bucket.zakiaSales)}, Refugio ${formatMoney(day.bucket.refugioSales)}) | Reparto ${formatMoney(day.bucket.repartoSales)} | VIP ${formatMoney(day.bucket.vipSales)}`
+                  ? `${day.date} — Neto sin salidas ${formatMoney(day.amount)} (Venta ${formatMoney(day.grossAmount)} − Salidas ${formatMoney(day.outflowAmount)}) | Mostrador ${formatMoney(day.bucket.zakiaSales + day.bucket.refugioSales)} (Zakia ${formatMoney(day.bucket.zakiaSales)}, Refugio ${formatMoney(day.bucket.refugioSales)}) | Reparto ${formatMoney(day.bucket.repartoSales)} | VIP ${formatMoney(day.bucket.vipSales)}`
                   : day.date;
 
                 return (
@@ -1163,7 +1273,7 @@ export const ExecutiveHistoryDashboard: React.FC<ExecutiveHistoryDashboardProps>
                           : isToday
                           ? 'ring-1 ring-[#1A73E8] text-slate-900 hover:bg-slate-100'
                           : 'hover:bg-slate-100 text-slate-800'
-                      } ${isFuture && day.amount === 0 ? 'opacity-40' : ''}`}
+                      } ${isFuture && !day.hasSales ? 'opacity-40' : ''}`}
                     >
                       <span
                         className={`text-[13px] leading-none tabular-nums ${
@@ -1180,14 +1290,16 @@ export const ExecutiveHistoryDashboard: React.FC<ExecutiveHistoryDashboardProps>
                         className={`text-[9.5px] leading-none mt-1 tabular-nums ${
                           isSelectedDay
                             ? 'text-blue-50 font-medium'
+                            : day.amount < 0
+                            ? 'text-rose-600 font-semibold'
                             : day.isTopDay
                             ? 'text-emerald-700 font-semibold'
-                            : day.amount > 0
+                            : day.hasSales
                             ? 'text-slate-500 font-normal'
                             : 'text-slate-300'
                         }`}
                       >
-                        {day.amount > 0 ? formatCompactMoney(day.amount) : '—'}
+                        {day.hasSales ? formatCompactMoney(day.amount) : '—'}
                       </span>
                     </button>
                   </div>
@@ -1202,11 +1314,17 @@ export const ExecutiveHistoryDashboard: React.FC<ExecutiveHistoryDashboardProps>
               {MONTH_NAMES_ES[viewMonthIdx]}:{' '}
               <strong className="text-slate-900 font-semibold">
                 {formatMoney(calendarData.monthTotal)}
-              </strong>{' '}
+              </strong>
+              {calendarData.monthOutflows > 0 && (
+                <span className="text-rose-600 font-medium">
+                  {' '}
+                  (−{formatMoney(calendarData.monthOutflows)} salidas)
+                </span>
+              )}{' '}
               · {calendarData.activeDaysCount} días con venta
             </span>
             <span className="text-emerald-700 font-medium">
-              Ventas reales registradas · Verde = días más altos
+              Neto sin salidas · Verde = días más altos
             </span>
           </div>
         </section>
