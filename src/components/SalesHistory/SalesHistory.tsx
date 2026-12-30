@@ -358,17 +358,18 @@ export const SalesHistory: React.FC<SalesHistoryProps> = ({
            o.assignedDriverId === 'simon';
   };
 
-  const isPaidBaguetteOrder = (o: BakeryOrder) => {
-    const isBag =
+  const isPaidBaguetteOrRoscaOrder = (o: BakeryOrder) => {
+    const isSpecialCounterOrder =
       o.origin === 'pedidos_baguettes' ||
-      (o.id && o.id.startsWith('bag_')) ||
-      (o.folio && o.folio.toUpperCase().startsWith('BAG-'));
-    return Boolean(isBag && o.paymentStatus === 'pagado');
+      o.origin === 'pedidos_roscas' ||
+      (o.id && (o.id.startsWith('bag_') || o.id.startsWith('ros_'))) ||
+      (o.folio && (o.folio.toUpperCase().startsWith('BAG-') || o.folio.toUpperCase().startsWith('ROS-')));
+    return Boolean(isSpecialCounterOrder && o.paymentStatus === 'pagado');
   };
 
-  // Excluir Pedidos Baguettes ya pagados de Pedidos Tienda/VIP porque su cobro ya existe en Caja como SaleTicket (tkt_bag_*)
+  // Excluir Pedidos Baguettes y Roscas ya pagados de Pedidos Tienda/VIP porque su cobro ya existe en Caja como SaleTicket (tkt_bag_* / tkt_ros_*)
   const isOrderPickup = (o: BakeryOrder) => {
-    return !isOrderDelivery(o) && !isPaidBaguetteOrder(o);
+    return !isOrderDelivery(o) && !isPaidBaguetteOrRoscaOrder(o);
   };
 
   // Repartos list
@@ -1336,7 +1337,7 @@ export const SalesHistory: React.FC<SalesHistoryProps> = ({
       let orderVipSales = 0;
       for (const o of dayOrders) {
         if (isOrderDelivery(o)) orderRepartoSales += o.total || 0;
-        else if (!isPaidBaguetteOrder(o)) orderVipSales += o.total || 0;
+        else if (!isPaidBaguetteOrRoscaOrder(o)) orderVipSales += o.total || 0;
       }
 
       const dayVip = vipByDate.get(dStr) || [];

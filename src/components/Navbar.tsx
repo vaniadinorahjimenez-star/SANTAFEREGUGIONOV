@@ -31,7 +31,7 @@ import { isQuotaExceeded, SUPABASE_PROJECT_ID } from '../services/firebase';
 import type { PusherStatusInfo } from '../services/pusherService';
 import { SUPABASE_SCHEMA_SQL, type SupabaseStatusInfo } from '../services/supabase';
 
-export type ActiveTabType = 'pos' | 'autocobro' | 'orders' | 'baguettes' | 'vip' | 'bakers' | 'analytics' | 'expenses' | 'loyalty' | 'history' | 'admin' | 'socios';
+export type ActiveTabType = 'pos' | 'autocobro' | 'orders' | 'baguettes' | 'roscas' | 'vip' | 'bakers' | 'analytics' | 'expenses' | 'loyalty' | 'history' | 'admin' | 'socios';
 
 interface NavbarProps {
   activeTab: ActiveTabType;
@@ -161,6 +161,14 @@ export const Navbar: React.FC<NavbarProps> = ({
       icon: ClipboardList,
       emoji: '🥖',
       description: 'Agenda por hora (Refugio 140/hr · Zakia 100/hr) y sabores'
+    },
+    {
+      id: 'roscas' as ActiveTabType,
+      label: 'Pedidos Roscas de Reyes',
+      shortLabel: 'Pedidos Roscas',
+      icon: Crown,
+      emoji: '👑',
+      description: 'Roscas por hora (Refugio 50/hr · Zakia 50/hr), tamaños y rellenos'
     },
     {
       id: 'vip' as ActiveTabType,

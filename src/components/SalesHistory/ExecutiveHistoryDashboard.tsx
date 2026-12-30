@@ -604,6 +604,12 @@ export const ExecutiveHistoryDashboard: React.FC<ExecutiveHistoryDashboardProps>
         if (o.assignedDriverId === 'osvaldo') b.osvaldoSales += amt;
         else b.simonSales += amt;
       } else {
+        const isTicketBackedCounterOrder =
+          o.origin === 'pedidos_baguettes' ||
+          o.origin === 'pedidos_roscas' ||
+          (o.id && (o.id.startsWith('bag_') || o.id.startsWith('ros_'))) ||
+          (o.folio && (o.folio.toUpperCase().startsWith('BAG-') || o.folio.toUpperCase().startsWith('ROS-')));
+        if (isTicketBackedCounterOrder && o.paymentStatus === 'pagado') continue;
         const collected =
           o.paymentStatus === 'pagado'
             ? amt

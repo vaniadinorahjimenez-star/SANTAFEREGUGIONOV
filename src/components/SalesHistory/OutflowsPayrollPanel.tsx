@@ -4,6 +4,7 @@ import {
   BarChart3,
   Calendar,
   Check,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Copy,
@@ -200,6 +201,8 @@ export const OutflowsPayrollPanel: React.FC<OutflowsPayrollPanelProps> = ({
   const [selectedGroupKey, setSelectedGroupKey] = useState<string | null>(null);
   const [selectedDayInWeek, setSelectedDayInWeek] = useState<string | null>(null);
   const [copiedSummary, setCopiedSummary] = useState<boolean>(false);
+  const [categoryDetailSort, setCategoryDetailSort] = useState<'fecha' | 'monto'>('fecha');
+  const [copiedCategoryId, setCopiedCategoryId] = useState<OutflowCategoryId | null>(null);
 
   // Caché desde Supabase cuando se selecciona un rango personalizado (o semanas fuera del mes visible)
   const rangeCacheRef = useRef<Map<string, HistoryMonthDataset>>(new Map());
@@ -1050,13 +1053,13 @@ export const OutflowsPayrollPanel: React.FC<OutflowsPayrollPanelProps> = ({
       {categoryReport.length > 0 && (
         <div className="rounded-xl border border-slate-200 bg-slate-50/50 p-3 space-y-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-1.5">
-              <BarChart3 className="w-4 h-4 text-rose-700" />
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <BarChart3 className="w-4 h-4 text-rose-700 shrink-0" />
               <h3 className="text-xs font-bold text-slate-900">
                 ¿En dónde se están yendo las salidas? (Homologado por rubro)
               </h3>
-              <span className="text-[11px] text-slate-500 hidden sm:inline">
-                — toca cualquier rubro para ver su detalle
+              <span className="text-[11px] text-slate-500">
+                · Toca un monto para ver su desglose
               </span>
             </div>
 
@@ -1083,52 +1086,218 @@ export const OutflowsPayrollPanel: React.FC<OutflowsPayrollPanelProps> = ({
             {categoryReport.map((cat) => {
               const meta = OUTFLOW_CATEGORIES[cat.categoryId];
               const isSelected = selectedCategory === cat.categoryId;
+
+              const catItems = isSelected
+                ? periodOutflows
+                    .filter((o) => o.categoryId === cat.categoryId)
+                    .sort((a, b) => {
+                      if (categoryDetailSort === 'monto') {
+                        return b.amount - a.amount || b.date.localeCompare(a.date);
+                      }
+                      if (a.date !== b.date) return b.date.localeCompare(a.date);
+                      return b.time.localeCompare(a.time);
+                    })
+                : [];
+
+              const handleCopyCat = () => {
+                const lines = [
+                  `${cat.label.toUpperCase()} — ${activePeriodTitle.toUpperCase()}`,
+                  `Total: -${formatMoney(cat.total)} (${cat.count} ${cat.count === 1 ? 'salida' : 'salidas'})`,
+                  ''
+                ];
+                for (const item of catItems) {
+                  const rec = item.recipient ? ` [${item.recipient}]` : '';
+                  const note = item.notes ? ` (${item.notes})` : '';
+                  lines.push(
+                    `• ${formatDateWithWeekday(item.date)} · ${item.concept}${rec}: -${formatMoney(item.amount)} (${item.branchLabel})${note}`
+                  );
+                }
+                if (navigator.clipboard && navigator.clipboard.writeText) {
+                  navigator.clipboard
+                    .writeText(lines.join('\n'))
+                    .then(() => {
+                      setCopiedCategoryId(cat.categoryId);
+                      setTimeout(() => setCopiedCategoryId(null), 2000);
+                    })
+                    .catch(() => {});
+                }
+              };
+
               return (
-                <button
+                <div
                   key={cat.categoryId}
-                  type="button"
-                  onClick={() => {
-                    setSelectedCategory(isSelected ? null : cat.categoryId);
-                    setOnlyLoans(false);
-                    setSelectedGroupKey(null);
-                  }}
-                  className={`rounded-xl border p-2.5 text-left transition-all cursor-pointer ${
+                  className={`rounded-xl border transition-all overflow-hidden ${
                     isSelected
-                      ? meta.cardActiveClass
+                      ? `${meta.cardActiveClass} sm:col-span-2 lg:col-span-3 shadow-xs`
                       : 'bg-white hover:bg-slate-50 border-slate-200'
                   }`}
-                  title={cat.description}
                 >
-                  <div className="flex items-baseline justify-between gap-2">
-                    <div className="flex items-center gap-1.5 min-w-0">
-                      <span className={`w-2.5 h-2.5 rounded-full shrink-0 ${meta.dotClass}`} />
-                      <span className="text-xs font-bold text-slate-900 truncate">{cat.label}</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedCategory(isSelected ? null : cat.categoryId);
+                      setOnlyLoans(false);
+                      setSelectedGroupKey(null);
+                    }}
+                    className="w-full p-2.5 text-left cursor-pointer"
+                    title={cat.description}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span className={`w-2.5 h-2.5 rounded-full shrink-0 ${meta.dotClass}`} />
+                        <span className="text-xs font-bold text-slate-900 truncate">
+                          {cat.label}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <span className="text-sm font-black text-rose-700 tabular-nums">
+                          -{formatMoney(cat.total)}
+                        </span>
+                        <ChevronDown
+                          className={`w-4 h-4 text-slate-400 transition-transform ${
+                            isSelected ? 'rotate-180 text-slate-800' : ''
+                          }`}
+                        />
+                      </div>
                     </div>
-                    <span className="text-sm font-black text-rose-700 tabular-nums shrink-0">
-                      -{formatMoney(cat.total)}
-                    </span>
-                  </div>
 
-                  {/* Barra proporcional */}
-                  <div className="mt-1.5 h-1.5 w-full bg-slate-100 rounded-full overflow-hidden">
-                    <div
-                      className={`h-full rounded-full ${meta.barClass}`}
-                      style={{ width: `${cat.barWidthPct}%` }}
-                    />
-                  </div>
+                    {/* Barra proporcional */}
+                    <div className="mt-1.5 h-1.5 w-full bg-slate-100 rounded-full overflow-hidden">
+                      <div
+                        className={`h-full rounded-full ${meta.barClass}`}
+                        style={{ width: `${cat.barWidthPct}%` }}
+                      />
+                    </div>
 
-                  <div className="mt-1.5 flex items-center justify-between gap-2 text-[10.5px] text-slate-500 tabular-nums">
-                    <span>
-                      <strong className="text-slate-800">{cat.pct.toFixed(1)}%</strong> · {cat.count}{' '}
-                      {cat.count === 1 ? 'salida' : 'salidas'} · prom. {formatMoney(cat.avgAmount)}
-                    </span>
-                    {branchScope === 'todas' && cat.refugioTotal > 0 && cat.zakiaTotal > 0 && (
-                      <span className="text-[10px] text-slate-400 truncate">
-                        Ref {formatMoney(cat.refugioTotal)} / Zak {formatMoney(cat.zakiaTotal)}
+                    <div className="mt-1.5 flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[10.5px] text-slate-500 tabular-nums">
+                      <span>
+                        <strong className="text-slate-800">{cat.pct.toFixed(1)}%</strong> ·{' '}
+                        {cat.count} {cat.count === 1 ? 'salida' : 'salidas'} · prom.{' '}
+                        {formatMoney(cat.avgAmount)}
                       </span>
-                    )}
-                  </div>
-                </button>
+                      {branchScope === 'todas' && cat.refugioTotal > 0 && cat.zakiaTotal > 0 && (
+                        <span className="text-[10px] text-slate-500 whitespace-nowrap">
+                          Ref {formatMoney(cat.refugioTotal)} / Zak {formatMoney(cat.zakiaTotal)}
+                        </span>
+                      )}
+                    </div>
+                  </button>
+
+                  {/* DESGLOSE INMEDIATO AL TOCAR EL RUBRO / MONTO (FECHA, CONCEPTO Y MONTO) */}
+                  {isSelected && (
+                    <div className="border-t border-slate-200/90 bg-white">
+                      <div className="px-3 py-2 bg-slate-50/90 border-b border-slate-200/80 flex flex-wrap items-center justify-between gap-2">
+                        <div className="text-[11px] font-bold text-slate-700">
+                          Desglose de {cat.label} · {activePeriodTitle} ({catItems.length})
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <div className="inline-flex items-center bg-slate-200/70 p-0.5 rounded-lg text-[10.5px] font-bold">
+                            <button
+                              type="button"
+                              onClick={() => setCategoryDetailSort('fecha')}
+                              className={`px-2 py-0.5 rounded-md cursor-pointer ${
+                                categoryDetailSort === 'fecha'
+                                  ? 'bg-white text-slate-900 shadow-2xs'
+                                  : 'text-slate-600 hover:text-slate-900'
+                              }`}
+                            >
+                              Por fecha
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setCategoryDetailSort('monto')}
+                              className={`px-2 py-0.5 rounded-md cursor-pointer ${
+                                categoryDetailSort === 'monto'
+                                  ? 'bg-white text-slate-900 shadow-2xs'
+                                  : 'text-slate-600 hover:text-slate-900'
+                              }`}
+                            >
+                              Mayor monto
+                            </button>
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={handleCopyCat}
+                            className="px-2 py-1 rounded-md border border-slate-200 bg-white hover:bg-slate-100 text-[10.5px] font-bold text-slate-700 inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            {copiedCategoryId === cat.categoryId ? (
+                              <>
+                                <Check className="w-3 h-3 text-emerald-600" />
+                                <span className="text-emerald-700">Copiado</span>
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="w-3 h-3" />
+                                <span>Copiar</span>
+                              </>
+                            )}
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => setSelectedCategory(null)}
+                            className="p-1 rounded-md border border-slate-200 bg-white hover:bg-slate-100 text-slate-500 hover:text-slate-800 cursor-pointer"
+                            aria-label="Cerrar desglose"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="divide-y divide-slate-100 max-h-[380px] overflow-y-auto">
+                        {catItems.map((item) => (
+                          <div
+                            key={item.id}
+                            className="px-3 py-2 flex items-start justify-between gap-3 hover:bg-slate-50/80"
+                          >
+                            <div className="min-w-0 flex-1">
+                              <div className="text-xs font-bold text-slate-900 break-words">
+                                {item.concept}
+                              </div>
+                              <div className="text-[11px] text-slate-500 mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                                <span className="font-semibold text-slate-700">
+                                  {formatDateWithWeekday(item.date)}
+                                </span>
+                                {item.time && <span className="tabular-nums">{item.time}</span>}
+                                <span>·</span>
+                                <span>
+                                  {item.branchLabel} ({item.shiftShort})
+                                </span>
+                                {item.recipient && (
+                                  <>
+                                    <span>·</span>
+                                    <span className="font-semibold text-slate-700">
+                                      Recibió: {item.recipient}
+                                    </span>
+                                  </>
+                                )}
+                              </div>
+                              {item.notes && (
+                                <div className="text-[11px] text-slate-500 italic mt-0.5 break-words">
+                                  {item.notes}
+                                </div>
+                              )}
+                            </div>
+
+                            <div className="text-sm font-black text-rose-700 tabular-nums shrink-0 pt-0.5">
+                              -{formatMoney(item.amount)}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+
+                      <div className="px-3 py-2 bg-slate-900 text-white flex items-center justify-between gap-2 text-xs font-bold tabular-nums">
+                        <span>
+                          Total {cat.label} ({catItems.length}{' '}
+                          {catItems.length === 1 ? 'salida' : 'salidas'})
+                        </span>
+                        <span className="text-rose-300">-{formatMoney(cat.total)}</span>
+                      </div>
+                    </div>
+                  )}
+                </div>
               );
             })}
           </div>

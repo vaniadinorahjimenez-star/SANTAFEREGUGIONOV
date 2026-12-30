@@ -2197,8 +2197,9 @@ function getVipOrderDate(v: VipOrder): string {
 function isBaguetteOrderRecord(o: BakeryOrder): boolean {
   return Boolean(
     o.origin === 'pedidos_baguettes' ||
-    (o.id && o.id.startsWith('bag_')) ||
-    (o.folio && o.folio.toUpperCase().startsWith('BAG-'))
+    o.origin === 'pedidos_roscas' ||
+    (o.id && (o.id.startsWith('bag_') || o.id.startsWith('ros_'))) ||
+    (o.folio && (o.folio.toUpperCase().startsWith('BAG-') || o.folio.toUpperCase().startsWith('ROS-')))
   );
 }
 

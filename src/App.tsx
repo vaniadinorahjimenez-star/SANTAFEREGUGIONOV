@@ -89,6 +89,7 @@ import { OfflineIndicator } from './components/Common/OfflineIndicator';
 // Carga diferida de módulos secundarios para que entrar a Mostrador sea casi instantáneo (sin cargar xlsx/recharts al inicio)
 const OrdersManager = lazy(() => import('./components/Orders/OrdersManager').then(m => ({ default: m.OrdersManager })));
 const BaguetteOrdersManager = lazy(() => import('./components/BaguetteOrders/BaguetteOrdersManager').then(m => ({ default: m.BaguetteOrdersManager })));
+const RoscaOrdersManager = lazy(() => import('./components/RoscaOrders/RoscaOrdersManager').then(m => ({ default: m.RoscaOrdersManager })));
 const VipCustomersManager = lazy(() => import('./components/VipCustomers/VipCustomersManager').then(m => ({ default: m.VipCustomersManager })));
 const BakersWorkshop = lazy(() => import('./components/Bakers/BakersWorkshop').then(m => ({ default: m.BakersWorkshop })));
 const ExpensesManager = lazy(() => import('./components/Expenses/ExpensesManager').then(m => ({ default: m.ExpensesManager })));
@@ -1429,6 +1430,18 @@ export default function App() {
 
         {activeTab === 'baguettes' && (
           <BaguetteOrdersManager
+            orders={orders}
+            activeBranch={activeBranch}
+            settings={settings}
+            onSaveOrder={handleSaveOrder}
+            onUpdateOrder={handleUpdateOrder}
+            onDeleteOrder={handleDeleteOrder}
+            onSaveTicket={handleSaveTicket}
+          />
+        )}
+
+        {activeTab === 'roscas' && (
+          <RoscaOrdersManager
             orders={orders}
             activeBranch={activeBranch}
             settings={settings}

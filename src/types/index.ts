@@ -139,9 +139,10 @@ export interface BakeryOrder {
   paidMethod?: 'efectivo' | 'transferencia' | 'tarjeta' | 'mercadopago' | 'cheque'; // Método de cobro liquidado
   paidReference?: string; // Referencia bancaria o folio de pago
   accountingNotes?: string; // Notas de la contadora
-  origin?: 'mostrador' | 'pedido_directo' | 'pedidos_baguettes';
+  origin?: 'mostrador' | 'pedido_directo' | 'pedidos_baguettes' | 'pedidos_roscas';
   branch?: BranchId;
   baguetteOrderNumber?: number;
+  roscaOrderNumber?: number;
 }
 
 export interface DeliveryClientBreadItem {
