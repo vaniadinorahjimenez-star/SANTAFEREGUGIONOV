@@ -36,7 +36,7 @@ export const DEFAULT_SETTINGS: Settings = {
   ticketFooter: '¡Gracias por su preferencia! Vuelva pronto.',
   loyaltyPointsPerPesos: 20, // $20 pesos = 1 punto
   loyaltyValuePerPoint: 1, // 1 punto = $1 peso
-  quickPrices: [5, 6.5, 8, 12, 15, 18, 20, 25, 30, 35],
+  quickPrices: [5, 6.5, 8, 13, 15, 18, 20, 25, 30, 35],
   pinAdmin: '135792',
   adminPin: '135792',
   taxRate: 0,
@@ -146,8 +146,9 @@ export const DEFAULT_PRODUCTS: BreadProduct[] = [
   { id: 'p9_pref', name: 'Pan Preferente $9', price: 9, category: 'Pan Dulce Tradicional' },
   { id: 'p10_pref', name: 'Pan Preferente $10', price: 10, category: 'Pan Dulce Tradicional' },
   { id: 'p11_pref', name: 'Pan Preferente $11', price: 11, category: 'Pan Dulce Tradicional' },
-  { id: 'p12', name: 'Dona / Pan Dulce $12', price: 12, category: 'Pan Dulce Tradicional', isQuickPreset: true },
+  { id: 'p12', name: 'Dona / Pan Dulce $12', price: 12, category: 'Pan Dulce Tradicional', isQuickPreset: false },
   { id: 'p12_5_pref', name: 'Pan Fino Preferente $12.50', price: 12.5, category: 'Pan Dulce Tradicional' },
+  { id: 'p13', name: 'Dona / Pan Dulce $13', price: 13, category: 'Pan Dulce Tradicional', isQuickPreset: true },
   { id: 'p13_pref', name: 'Pan Preferente $13', price: 13, category: 'Pan Dulce Tradicional' },
   { id: 'p15', name: 'Concha / Pan Fino $15', price: 15, category: 'Pan Dulce Tradicional', isQuickPreset: true },
   { id: 'p16_pref', name: 'Pan Preferente $16', price: 16, category: 'Pan Dulce Tradicional' },
@@ -166,6 +167,7 @@ export const DEFAULT_PRODUCTS: BreadProduct[] = [
   { id: 'p_arroz_leche_25', name: 'Arroz con Leche', price: 25, category: 'Lácteos y Acompañamientos', isQuickPreset: true },
   { id: 'p_pastel_65', name: 'Pastel $65', price: 65, category: 'Lácteos y Acompañamientos', isQuickPreset: true },
   { id: 'p_pastel_35', name: 'Pastel $35', price: 35, category: 'Lácteos y Acompañamientos', isQuickPreset: true },
+  { id: 'p_pastel_25', name: 'Pastel $25', price: 25, category: 'Lácteos y Acompañamientos', isQuickPreset: true },
   { id: 'p_galletas_35', name: 'Galletas $35', price: 35, category: 'Lácteos y Acompañamientos', isQuickPreset: true },
   { id: 'p_galletas_50', name: 'Galletas $50', price: 50, category: 'Lácteos y Acompañamientos', isQuickPreset: true },
   { id: 'p_galletas_65', name: 'Galletas $65', price: 65, category: 'Lácteos y Acompañamientos', isQuickPreset: true },
@@ -821,16 +823,18 @@ export function loadSettings(): Settings {
         parsed.phone = DEFAULT_SETTINGS.phone;
       }
       if (parsed.quickPrices && Array.isArray(parsed.quickPrices)) {
-        const originalLen = parsed.quickPrices.length;
-        parsed.quickPrices = parsed.quickPrices.filter((p: number) => {
-          const num = Number(p);
-          return !(num >= 90 && num <= 100);
-        });
-        if (!parsed.quickPrices.some((p: number) => Number(p) === 8)) {
-          parsed.quickPrices.push(8);
-          parsed.quickPrices.sort((a: number, b: number) => a - b);
+        const originalSnapshot = JSON.stringify(parsed.quickPrices);
+        const migratedPrices = parsed.quickPrices
+          .map((p: number) => {
+            const num = Number(p);
+            return Math.abs(num - 12) < 0.001 ? 13 : num;
+          })
+          .filter((num: number) => !isNaN(num) && num > 0 && !(num >= 90 && num <= 100));
+        if (!migratedPrices.includes(8)) {
+          migratedPrices.push(8);
         }
-        if (parsed.quickPrices.length !== originalLen || !parsed.quickPrices.includes(8)) {
+        parsed.quickPrices = Array.from(new Set<number>(migratedPrices)).sort((a, b) => a - b);
+        if (JSON.stringify(parsed.quickPrices) !== originalSnapshot) {
           try {
             safeSetItem(STORAGE_KEYS.SETTINGS, JSON.stringify(parsed));
           } catch {

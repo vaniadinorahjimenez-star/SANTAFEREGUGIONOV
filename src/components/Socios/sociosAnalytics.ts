@@ -417,6 +417,7 @@ function getCanonicalProductDisplay(
   if (idNorm === 'p_rosca_53') return { key: 'rosca_53', name: 'Rosca $53' };
   if (idNorm === 'p_mono_rosca_120') return { key: 'mono_rosca_120', name: 'Moño Rosca $120' };
   if (idNorm === 'p_esfera_35') return { key: 'esfera_35', name: 'Esfera $35' };
+  if (idNorm === 'p_pastel_25') return { key: 'pastel_25', name: 'Pastel $25' };
   if (idNorm === 'p_gelatina_20') return { key: 'gelatina_20', name: 'Gelatina $20' };
   if (idNorm === 'p_arroz_leche_25') return { key: 'arroz_leche_25', name: 'Arroz con Leche $25' };
   if (idNorm === 'p_galletas_35') return { key: 'galletas_35', name: 'Galletas $35' };

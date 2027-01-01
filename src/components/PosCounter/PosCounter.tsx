@@ -388,18 +388,22 @@ export const PosCounter: React.FC<PosCounterProps> = ({
   // Precios especiales en orden: 4, 6, 6.50, 7, 9, 10, 11, 12, 13, 16, 18
   const specialClientPrices = [4, 6, 6.5, 7, 9, 10, 11, 12, 13, 16, 18];
 
-  // Precios rápidos de mostrador solicitados: 5, 6.50, 8 (Dona Mini), 12, 15, 18, 20, 25, 30, 35
+  // Precios rápidos de mostrador solicitados: 5, 6.50, 8 (Dona Mini), 13 (Pan tradicional), 15, 18, 20, 25, 30, 35
   const basePrices = (settings.quickPrices && settings.quickPrices.length > 0
     ? settings.quickPrices
-    : [5, 6.5, 8, 12, 15, 18, 20, 25, 30, 35]
+    : [5, 6.5, 8, 13, 15, 18, 20, 25, 30, 35]
   )
-    .map(p => Number(p))
+    .map(p => {
+      const num = Number(p);
+      return Math.abs(num - 12) < 0.001 ? 13 : num;
+    })
     .filter(num => !isNaN(num) && num > 0 && !(num >= 90 && num <= 100));
 
-  // Asegurar que $8 (Dona Mini) siempre esté presente y ordenado
-  const quickPrices = basePrices.includes(8)
-    ? [...basePrices].sort((a, b) => a - b)
-    : [...basePrices, 8].sort((a, b) => a - b);
+  // Asegurar que $8 (Dona Mini) siempre esté presente, sin duplicados y ordenado
+  const uniqueBasePrices: number[] = Array.from(new Set<number>(basePrices));
+  const quickPrices: number[] = uniqueBasePrices.includes(8)
+    ? [...uniqueBasePrices].sort((a, b) => a - b)
+    : [...uniqueBasePrices, 8].sort((a, b) => a - b);
 
   // Helper formatting for prices
   const formatMoneyLabel = (num: number) => {
@@ -583,6 +587,15 @@ export const PosCounter: React.FC<PosCounterProps> = ({
       description: 'Pastel $35'
     },
     {
+      id: 'p_pastel_25',
+      name: 'Pastel $25',
+      title: 'PASTEL 25',
+      price: 25,
+      emoji: '🍰',
+      tag: 'Postre',
+      description: 'Pastel $25'
+    },
+    {
       id: 'p_galletas_35',
       name: 'Galletas $35',
       title: 'GALLETAS 35',
@@ -743,6 +756,7 @@ export const PosCounter: React.FC<PosCounterProps> = ({
       price === 6.5 ? 'Pan Especial $6.50' :
       price === 10 ? 'Pan Dulce Tradicional ($10)' :
       price === 12 ? 'Dona / Especial ($12)' :
+      price === 13 ? 'Pan Dulce Tradicional ($13)' :
       price === 15 ? 'Dona Junior $15' :
       price === 18 ? 'Cuerno Mantequilla ($18)' :
       price === 20 ? 'Oreja / Empanada ($20)' :
@@ -2367,15 +2381,15 @@ export const PosCounter: React.FC<PosCounterProps> = ({
                 className="touch-pos-btn select-none group relative bg-gradient-to-b from-pink-50 to-rose-100 hover:from-pink-100 active:from-rose-200 border-2 border-pink-300 hover:border-pink-500 rounded-xl px-2 py-1.5 flex items-center justify-between transition-all duration-75 active:scale-95 shadow-2xs h-[46px] sm:h-[48px] flex-1 min-w-[110px] sm:min-w-[120px] cursor-pointer"
                 title={
                   isZakia
-                    ? 'Postres: Pastel $65, Pastel $35, Galletas $50, Gelatina $20, Arroz con Leche $25'
-                    : 'Postres: Pastel $65, Pastel $35, Galletas $65, Gelatina $20, Arroz con Leche $25'
+                    ? 'Postres: Pastel $65, Pastel $35, Pastel $25, Galletas $50, Gelatina $20, Arroz con Leche $25'
+                    : 'Postres: Pastel $65, Pastel $35, Pastel $25, Galletas $65, Gelatina $20, Arroz con Leche $25'
                 }
               >
                 <div className="flex items-center gap-1.5 min-w-0">
                   <span className="text-base shrink-0">🍰</span>
                   <div className="text-left leading-tight">
                     <div className="text-[11px] sm:text-xs font-black text-pink-950 whitespace-nowrap">POSTRES</div>
-                    <div className="text-[8px] sm:text-[8.5px] font-bold text-pink-800 leading-none mt-0.5 whitespace-nowrap">$20 / $35 / $65</div>
+                    <div className="text-[8px] sm:text-[8.5px] font-bold text-pink-800 leading-none mt-0.5 whitespace-nowrap">$20 / $25 / $35 / $65</div>
                   </div>
                 </div>
                 <ChevronDown className="w-3.5 h-3.5 text-pink-800 shrink-0 ml-1 group-hover:translate-y-0.5 transition-transform" />
@@ -3862,7 +3876,31 @@ export const PosCounter: React.FC<PosCounterProps> = ({
                 )}
               </button>
 
-              {/* 3. Galletas ($50 solo en Zakia, $65 en El Refugio) */}
+              {/* 3. Pastel $25 */}
+              <button
+                id="postre-opt-pastel-25"
+                type="button"
+                onClick={() => {
+                  handleAddPrice(25, 'Pastel $25', 'p_pastel_25');
+                  setShowPostresModal(false);
+                }}
+                className="group relative bg-gradient-to-b from-fuchsia-50 to-white hover:from-fuchsia-100 hover:to-fuchsia-50 border-2 border-fuchsia-300 hover:border-fuchsia-500 rounded-2xl p-3 flex flex-col items-center justify-center text-center transition-all active:scale-95 shadow-sm hover:shadow-md cursor-pointer h-28"
+              >
+                <span className="text-3xl mb-1">🍰</span>
+                <span className="text-2xl font-black text-fuchsia-950 group-hover:text-fuchsia-700 tracking-tight">
+                  $25
+                </span>
+                <span className="text-xs font-black text-fuchsia-900 mt-0.5">
+                  Pastel $25
+                </span>
+                {selectedMultiplier > 1 && (
+                  <span className="mt-1 bg-fuchsia-600 text-white text-[9px] font-black px-1.5 py-0.2 rounded-full shadow-xs">
+                    =${selectedMultiplier * 25}
+                  </span>
+                )}
+              </button>
+
+              {/* 4. Galletas ($50 solo en Zakia, $65 en El Refugio) */}
               <button
                 id={isZakia ? 'postre-opt-galletas-50-zakia' : 'postre-opt-galletas-65'}
                 type="button"
@@ -3890,7 +3928,7 @@ export const PosCounter: React.FC<PosCounterProps> = ({
                 )}
               </button>
 
-              {/* 4. Gelatina $20 */}
+              {/* 5. Gelatina $20 */}
               <button
                 id="postre-opt-gelatina-20"
                 type="button"
@@ -3914,7 +3952,7 @@ export const PosCounter: React.FC<PosCounterProps> = ({
                 )}
               </button>
 
-              {/* 5. Arroz con Leche $25 */}
+              {/* 6. Arroz con Leche $25 */}
               <button
                 id="postre-opt-arroz-25"
                 type="button"
@@ -3922,7 +3960,7 @@ export const PosCounter: React.FC<PosCounterProps> = ({
                   handleAddPrice(25, 'Arroz con Leche $25', 'p_arroz_leche_25');
                   setShowPostresModal(false);
                 }}
-                className="group relative bg-gradient-to-b from-orange-50 to-white hover:from-orange-100 hover:to-orange-50 border-2 border-orange-300 hover:border-orange-500 rounded-2xl p-3 flex flex-col items-center justify-center text-center transition-all active:scale-95 shadow-sm hover:shadow-md cursor-pointer h-28 col-span-2 sm:col-span-1"
+                className="group relative bg-gradient-to-b from-orange-50 to-white hover:from-orange-100 hover:to-orange-50 border-2 border-orange-300 hover:border-orange-500 rounded-2xl p-3 flex flex-col items-center justify-center text-center transition-all active:scale-95 shadow-sm hover:shadow-md cursor-pointer h-28"
               >
                 <span className="text-3xl mb-1">🍚</span>
                 <span className="text-2xl font-black text-orange-950 group-hover:text-orange-700 tracking-tight">
